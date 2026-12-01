@@ -48,7 +48,22 @@ const createSalesReturn = async (req, res, next) => {
     
     // Get original sale items to get the actual unit prices from the sale
     const [originalSaleItems] = await pool.execute(
-      'SELECT * FROM sale_items WHERE sale_id = ?',
+      `SELECT si.*, ii.cost_price AS current_cost_price,
+              COALESCE((
+                SELECT le.unit_cost
+                  FROM inventory_ledger_entries le
+                 WHERE le.event_type = 'SALE'
+                   AND le.reference_type = 'sale'
+                   AND le.inventory_item_id = si.inventory_item_id
+                   AND le.reference_id LIKE CONCAT(si.sale_id, ':%')
+                   AND le.unit_cost IS NOT NULL
+                 ORDER BY le.id DESC
+                 LIMIT 1
+              ), ii.cost_price, 0) AS sale_cost_price
+         FROM sale_items si
+         LEFT JOIN inventory_items ii ON ii.id = si.inventory_item_id
+        WHERE si.sale_id = ?
+        ORDER BY si.id`,
       [saleId]
     );
     
@@ -136,6 +151,9 @@ const createSalesReturn = async (req, res, next) => {
       } else {
         unitPrice = parseFloat(item.unitPrice) || 0;
       }
+      const saleCostPrice = originalSaleItem
+        ? (parseFloat(originalSaleItem.sale_cost_price) || 0)
+        : 0;
       
       // Handle manual items (no inventory validation needed)
       if (!correctInventoryItemId && !item.productName && !item.inventoryItemId) {
@@ -148,7 +166,7 @@ const createSalesReturn = async (req, res, next) => {
           quantity: item.quantity,
           originalQuantity: originalSaleItem ? parseFloat(originalSaleItem.quantity) : item.quantity,
           unitPrice: unitPrice, // Use original sale price or calculated
-          costPrice: parseFloat(item.costPrice) || 0, // Add cost price for ledger
+          costPrice: saleCostPrice || parseFloat(item.costPrice) || 0, // Add cost price for ledger
           refundAmount: item.refundAmount
         });
         continue;
@@ -181,7 +199,7 @@ const createSalesReturn = async (req, res, next) => {
             quantity: item.quantity,
             originalQuantity: originalSaleItem ? parseFloat(originalSaleItem.quantity) : item.quantity,
             unitPrice: unitPrice, // Use original sale price, not current inventory price
-            costPrice: parseFloat(inventoryItem.cost_price) || 0, // Add cost price for ledger
+            costPrice: saleCostPrice || parseFloat(inventoryItem.cost_price) || 0, // Add cost price for ledger
             refundAmount: item.refundAmount
           });
           
@@ -238,7 +256,7 @@ const createSalesReturn = async (req, res, next) => {
             quantity: item.quantity,
             originalQuantity: originalSaleItem ? parseFloat(originalSaleItem.quantity) : item.quantity,
             unitPrice: unitPrice,
-            costPrice: parseFloat(inventoryItem.cost_price) || 0,
+            costPrice: saleCostPrice || parseFloat(inventoryItem.cost_price) || 0,
             refundAmount: item.refundAmount
           });
         } else {
@@ -252,7 +270,7 @@ const createSalesReturn = async (req, res, next) => {
             quantity: item.quantity,
             originalQuantity: originalSaleItem ? parseFloat(originalSaleItem.quantity) : item.quantity,
             unitPrice: unitPrice,
-            costPrice: parseFloat(item.costPrice) || 0,
+            costPrice: saleCostPrice || parseFloat(item.costPrice) || 0,
             refundAmount: item.refundAmount
           });
         }
@@ -267,7 +285,7 @@ const createSalesReturn = async (req, res, next) => {
           quantity: item.quantity,
           originalQuantity: originalSaleItem ? parseFloat(originalSaleItem.quantity) : item.quantity,
           unitPrice: unitPrice, // Use original sale price or calculated
-          costPrice: parseFloat(item.costPrice) || 0, // Add cost price for ledger
+          costPrice: saleCostPrice || parseFloat(item.costPrice) || 0, // Add cost price for ledger
           refundAmount: item.refundAmount
         });
       }
@@ -1067,7 +1085,23 @@ const updateSalesReturn = async (req, res, next) => {
     }
 
     const [originalSaleItems] = await connection.execute(
-      'SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id FOR UPDATE',
+      `SELECT si.*, ii.cost_price AS current_cost_price,
+              COALESCE((
+                SELECT le.unit_cost
+                  FROM inventory_ledger_entries le
+                 WHERE le.event_type = 'SALE'
+                   AND le.reference_type = 'sale'
+                   AND le.inventory_item_id = si.inventory_item_id
+                   AND le.reference_id LIKE CONCAT(si.sale_id, ':%')
+                   AND le.unit_cost IS NOT NULL
+                 ORDER BY le.id DESC
+                 LIMIT 1
+              ), ii.cost_price, 0) AS sale_cost_price
+         FROM sale_items si
+         LEFT JOIN inventory_items ii ON ii.id = si.inventory_item_id
+        WHERE si.sale_id = ?
+        ORDER BY si.id
+        FOR UPDATE`,
       [existingReturn.original_sale_id]
     );
     const [oldItems] = await connection.execute(
@@ -1145,7 +1179,7 @@ const updateSalesReturn = async (req, res, next) => {
         remainingQuantity: 0,
         unitPrice: Number(item.unitPrice) || 0,
         refundAmount: Number(item.refundAmount) || 0,
-        costPrice: Number(inventory?.cost_price) || 0,
+        costPrice: Number(sourceItem.sale_cost_price) || Number(inventory?.cost_price) || 0,
       });
     }
 

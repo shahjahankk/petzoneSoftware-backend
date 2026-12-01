@@ -132,7 +132,7 @@ class Sale {
 
           if (inventoryItemId) {
             const [invRows] = await connection.execute(
-              'SELECT scope_type, scope_id FROM inventory_items WHERE id = ?',
+              'SELECT scope_type, scope_id, cost_price FROM inventory_items WHERE id = ?',
               [inventoryItemId]
             );
             if (invRows.length > 0) {
@@ -148,6 +148,7 @@ class Sale {
                 quantity_out: parseFloat(item.quantity) || 0,
                 reference_type: 'sale',
                 reference_id: `${saleId}:${saleItemId}`,
+                unit_cost: parseFloat(inv.cost_price) || 0,
                 created_by: userId,
               });
               await createSaleTransaction(

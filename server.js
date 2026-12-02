@@ -1,4 +1,4 @@
-process.on('uncaughtException', (error) => {
+﻿process.on('uncaughtException', (error) => {
   process.stderr.write(`Uncaught Exception: ${error.message}\n${error.stack}\n`);
   process.exit(1);
 });
@@ -47,6 +47,7 @@ const receiptRoutes = require('./routes/receipt');
 const reportsRoutes = require('./routes/reports');
 const stockReportRoutes = require('./routes/stockReportRoutes');
 const financialVoucherRoutes = require('./routes/financialVoucherRoutes');
+const financialVoucherCategoryRoutes = require('./routes/financialVoucherCategoryRoutes');
 const salespeopleRoutes = require('./routes/salespeople');
 const returnsRoutes = require('./routes/returns');
 const purchaseOrdersRoutes = require('./routes/purchaseOrders');
@@ -102,11 +103,11 @@ app.use(cors({
   ]
 }));
 
-// ─────────────────────────────────────────────────────────────
-// RATE LIMITING — fixed for multi-branch/warehouse usage
-// ─────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// RATE LIMITING â€” fixed for multi-branch/warehouse usage
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-// Auth routes — strict (prevent brute force login attempts)
+// Auth routes â€” strict (prevent brute force login attempts)
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,   // 15 minutes
   max: 30,                      // 30 login attempts per IP per 15 min
@@ -117,7 +118,7 @@ const authLimiter = rateLimit({
   skip: (req) => req.path === '/refresh' // don't limit token refresh
 });
 
-// General API — generous, per-user (not per-IP shared)
+// General API â€” generous, per-user (not per-IP shared)
 const apiLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,    // 1 minute window
   max: 1200,                    // allow high-volume POS bursts per user/session
@@ -136,7 +137,7 @@ const apiLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Export/heavy endpoints — separate bucket so exports don't eat general quota
+// Export/heavy endpoints â€” separate bucket so exports don't eat general quota
 const heavyLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,    // 1 minute
   max: 20,                      // 20 exports per minute per user
@@ -191,9 +192,9 @@ app.get('/api/health', async (req, res) => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────
-// AUTH MIDDLEWARE — runs ONCE per request, not twice
-// ─────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// AUTH MIDDLEWARE â€” runs ONCE per request, not twice
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Apply auth + adminSimulation globally here so individual
 // route files do NOT need to apply auth again
 app.use('/api', (req, res, next) => {
@@ -208,9 +209,9 @@ app.use('/api', (req, res, next) => {
   auth(req, res, () => adminSimulation(req, res, next));
 });
 
-// ─────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // ROUTES
-// ─────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 app.use('/api/auth', authRoutes);
 app.use('/api/branches', branchRoutes);
 app.use('/api/warehouses', warehouseRoutes);
@@ -237,6 +238,7 @@ app.use('/api/receipt', receiptRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/stock-reports', stockReportRoutes);
 app.use('/api/financial-vouchers', financialVoucherRoutes);
+app.use('/api/financial-voucher-categories', financialVoucherCategoryRoutes);
 app.use('/api/salespeople', salespeopleRoutes);
 app.use('/api/returns', returnsRoutes);
 app.use('/api/purchase-orders', purchaseOrdersRoutes);

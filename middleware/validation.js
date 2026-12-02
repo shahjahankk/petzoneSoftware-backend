@@ -1977,9 +1977,27 @@ validateRetailer: [
       .isIn(['INCOME', 'EXPENSE', 'TRANSFER'])
       .withMessage('Type must be INCOME, EXPENSE, or TRANSFER'),
 
+    body('categoryId')
+      .optional({ nullable: true })
+      .custom((value) => value === '' || value === null || value === undefined || Number.isInteger(Number(value)))
+      .withMessage('categoryId must be an integer'),
+
     body('category')
-      .isIn(['SALES', 'EXPENSE', 'TRANSFER', 'ADJUSTMENT', 'REFUND', 'RENT', 'FARE', 'UTILITY'])
-      .withMessage('Category must be SALES, EXPENSE, TRANSFER, ADJUSTMENT, REFUND, RENT, FARE, or UTILITY'),
+      .optional({ nullable: true })
+      .isString()
+      .isLength({ min: 1, max: 100 })
+      .withMessage('Category must be a string up to 100 characters'),
+
+    body().custom((_, { req }) => {
+      if (!req.body.categoryId && !req.body.category) throw new Error('Category is required');
+      return true;
+    }),
+
+    body('expenseCategory')
+      .optional({ nullable: true })
+      .isString()
+      .isLength({ max: 100 })
+      .withMessage('expenseCategory must be a string'),
 
     body('paymentMethod')
       .isIn(['CASH', 'BANK', 'MOBILE', 'CARD', 'CHEQUE'])

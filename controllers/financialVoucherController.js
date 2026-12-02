@@ -16,8 +16,10 @@ const getFinancialVouchers = async (req, res) => {
     const user = req.user;
 
     // Build filters object
+    const categoryId = req.query.categoryId;
     const filters = {};
     if (type) filters.type = type;
+    if (categoryId) filters.categoryId = categoryId;
     if (category) filters.category = category;
     if (paymentMethod) filters.paymentMethod = paymentMethod;
     if (status) filters.status = status;
@@ -60,6 +62,14 @@ const getFinancialVouchers = async (req, res) => {
     if (type) {
       countQuery += ' AND type = ?';
       countParams.push(type);
+    }
+    if (categoryId) {
+      countQuery += ' AND category_id = ?';
+      countParams.push(categoryId);
+    }
+    if (categoryId) {
+      countQuery += ' AND category_id = ?';
+      countParams.push(categoryId);
     }
     if (category) {
       countQuery += ' AND category = ?';
@@ -161,7 +171,7 @@ const getFinancialVoucherById = async (req, res) => {
 const createFinancialVoucher = async (req, res) => {
   try {
     const {
-      type, category, expenseCategory, paymentMethod, amount, description, reference,
+      type, category, categoryId, expenseCategory, paymentMethod, amount, description, reference,
       scopeType, scopeId, notes, priority, dueDate, attachmentUrl, items
     } = req.body;
 
@@ -215,12 +225,33 @@ const createFinancialVoucher = async (req, res) => {
       });
     }
 
-    // Validate required fields
-    if (!type || !category || !amount) {
-      return res.status(400).json({
-        success: false,
-        message: 'Missing required fields: type, category, amount'
-      });
+    if (!type || !amount || (!category && !categoryId)) {
+      return res.status(400).json({ success: false, message: 'Missing required fields: type, category, amount' });
+    }
+
+    let resolvedCategory = category ? String(category).trim() : '';
+    let resolvedCategoryId = categoryId ? Number(categoryId) : null;
+    if (resolvedCategoryId) {
+      const [catRows] = await pool.execute(
+        'SELECT id, name, type, status FROM financial_voucher_categories WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+        [resolvedCategoryId]
+      );
+      const cat = catRows[0];
+      if (!cat) return res.status(400).json({ success: false, message: 'Invalid category' });
+      if (cat.status !== 'ACTIVE') return res.status(400).json({ success: false, message: 'Category is inactive' });
+      if (cat.type !== type) return res.status(400).json({ success: false, message: 'Category type does not match voucher type' });
+      resolvedCategory = cat.name;
+      resolvedCategoryId = cat.id;
+    } else {
+      const [catRows] = await pool.execute(
+        'SELECT id, name, type, status FROM financial_voucher_categories WHERE name = ? AND type = ? AND deleted_at IS NULL LIMIT 1',
+        [resolvedCategory, type]
+      );
+      if (catRows[0]) {
+        if (catRows[0].status !== 'ACTIVE') return res.status(400).json({ success: false, message: 'Category is inactive' });
+        resolvedCategoryId = catRows[0].id;
+        resolvedCategory = catRows[0].name;
+      }
     }
 
     // Validate amount
@@ -241,8 +272,9 @@ const createFinancialVoucher = async (req, res) => {
     const voucherData = {
       voucherNo,
       type,
-      category,
-      expenseCategory: expenseCategory || 'OTHER',
+      category: resolvedCategory,
+      categoryId: resolvedCategoryId,
+      expenseCategory: expenseCategory || (type === 'EXPENSE' ? 'OTHER' : null),
       paymentMethod: paymentMethod || 'CASH',
       amount: parseFloat(amount),
       description: description || '',
@@ -310,6 +342,20 @@ const updateFinancialVoucher = async (req, res) => {
       });
     }
 
+    if (updateData.categoryId) {
+      const [catRows] = await pool.execute('SELECT id,name,type,status FROM financial_voucher_categories WHERE id=? AND deleted_at IS NULL LIMIT 1',[Number(updateData.categoryId)]);
+      const cat = catRows[0];
+      if (!cat) return res.status(400).json({ success:false, message:'Invalid category' });
+      if (cat.status !== 'ACTIVE') return res.status(400).json({ success:false, message:'Category is inactive' });
+      const nextType = updateData.type || voucher.type;
+      if (cat.type !== nextType) return res.status(400).json({ success:false, message:'Category type does not match voucher type' });
+      updateData.category = cat.name;
+      updateData.categoryId = cat.id;
+    } else if (updateData.category && !updateData.categoryId) {
+      const nextType = updateData.type || voucher.type;
+      const [catRows] = await pool.execute('SELECT id,name,status FROM financial_voucher_categories WHERE name=? AND type=? AND deleted_at IS NULL LIMIT 1',[String(updateData.category).trim(), nextType]);
+      if (catRows[0]) { updateData.categoryId = catRows[0].id; updateData.category = catRows[0].name; }
+    }
     const updatedVoucher = await voucher.update(updateData);
 
     res.json({
@@ -660,7 +706,7 @@ const getFinancialVouchersByScope = async (req, res) => {
   try {
     const { scopeType, scopeId } = req.params;
     const {
-      type, category, paymentMethod, status, userId,
+      type, category, categoryId, paymentMethod, status, userId,
       dateFrom, dateTo, search, page = 1, limit = 25
     } = req.query;
 
@@ -681,6 +727,7 @@ const getFinancialVouchersByScope = async (req, res) => {
     };
     
     if (type) filters.type = type;
+    if (categoryId) filters.categoryId = categoryId;
     if (category) filters.category = category;
     if (paymentMethod) filters.paymentMethod = paymentMethod;
     if (status) filters.status = status;

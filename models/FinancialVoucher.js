@@ -288,7 +288,7 @@ class FinancialVoucher {
   // Instance method to update voucher
   async update(updateData) {
     const allowedFields = [
-      'type', 'category', 'payment_method', 'amount', 'description', 'reference',
+      'type', 'category', 'category_id', 'expense_category', 'payment_method', 'amount', 'description', 'reference',
       'scope_type', 'scope_id', 'status', 'approved_by', 'notes'
     ];
 

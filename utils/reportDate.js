@@ -9,19 +9,25 @@
 const SOURCE_TIMEZONE = process.env.SOURCE_TIMEZONE || 'SYSTEM';
 const REPORT_TIMEZONE = process.env.REPORT_TIMEZONE || '+05:00';
 
+const dateTimeColumnInTz = (column) =>
+  `CONVERT_TZ(${column}, '${SOURCE_TIMEZONE}', '${REPORT_TIMEZONE}')`;
+
+const currentDateTimeInTz = () =>
+  `CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '${REPORT_TIMEZONE}')`;
+
 /**
  * Returns a SQL expression that converts a source timestamp column to the
  * report timezone and extracts the date.
  */
 const dateColumnInTz = (column) =>
-  `DATE(CONVERT_TZ(${column}, '${SOURCE_TIMEZONE}', '${REPORT_TIMEZONE}'))`;
+  `DATE(${dateTimeColumnInTz(column)})`;
 
 /**
  * Returns a SQL expression that converts a source timestamp column to the
  * report timezone and extracts a YYYYMMDD date key.
  */
 const dateKeyColumnInTz = (column) =>
-  `DATE_FORMAT(CONVERT_TZ(${column}, '${SOURCE_TIMEZONE}', '${REPORT_TIMEZONE}'), '%Y%m%d')`;
+  `DATE_FORMAT(${dateTimeColumnInTz(column)}, '%Y%m%d')`;
 
 /**
  * Returns a SQL expression that converts a source timestamp column to UTC.
@@ -46,7 +52,7 @@ const monthColumnInTz = (column) =>
  * UTC_TIMESTAMP() is session-timezone independent, so the source is always UTC.
  */
 const currentDateInTz = () =>
-  `DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '${REPORT_TIMEZONE}'))`;
+  `DATE(${currentDateTimeInTz()})`;
 
 /**
  * Returns a SQL expression for the current year in the report timezone.
@@ -63,6 +69,8 @@ const currentMonthInTz = () =>
 module.exports = {
   SOURCE_TIMEZONE,
   REPORT_TIMEZONE,
+  dateTimeColumnInTz,
+  currentDateTimeInTz,
   dateColumnInTz,
   dateKeyColumnInTz,
   utcColumnInTz,

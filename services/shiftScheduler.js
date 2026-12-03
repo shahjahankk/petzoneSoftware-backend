@@ -1,19 +1,23 @@
 const { executeQuery } = require('../config/database');
-
-const PK_OFFSET_MS = 5 * 60 * 60 * 1000;
-const SALES_TIME_OFFSET_SQL = "INTERVAL (5 - TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), NOW())) HOUR";
+const {
+  dateTimeColumnInTz,
+  currentDateTimeInTz,
+  dateColumnInTz,
+} = require('../utils/reportDate');
+const { roundMoney, cashRefundAmountSql, calculateExpectedCash } = require('../utils/shiftCash');
 
 let lastAutoCloseDate = null;
 
-const roundMoney = (value) => Math.round((Number(value) || 0) * 100) / 100;
-
-const getPkNow = () => {
-  const shifted = new Date(Date.now() + PK_OFFSET_MS);
+async function getReportNow() {
+  const rows = await executeQuery(`
+    SELECT DATE_FORMAT(${currentDateTimeInTz()}, '%Y-%m-%d') AS date_key,
+           HOUR(${currentDateTimeInTz()}) AS hour
+  `);
   return {
-    dateKey: shifted.toISOString().slice(0, 10),
-    hour: shifted.getUTCHours(),
+    dateKey: rows[0].date_key,
+    hour: Number(rows[0].hour),
   };
-};
+}
 
 async function getSalesTotals(sessionId) {
   const rows = await executeQuery(`
@@ -28,9 +32,7 @@ async function getSalesTotals(sessionId) {
       COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
         AND s.payment_type = 'OUTSTANDING_SETTLEMENT'
         AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS cash_settlements,
-      COALESCE(SUM(CASE WHEN s.payment_method IN ('REFUND', 'CASH_REFUND')
-        OR s.payment_type IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT')
-        OR s.invoice_no LIKE 'RET-%' THEN CASE WHEN COALESCE(s.payment_amount, 0) = 0 THEN s.total ELSE s.payment_amount END ELSE 0 END), 0) AS cash_refunds
+      COALESCE(SUM(${cashRefundAmountSql('s')}), 0) AS cash_refunds
     FROM shift_sessions ss
     JOIN shifts sh ON sh.id = ss.shift_id
     LEFT JOIN sales s
@@ -48,8 +50,11 @@ async function getSalesTotals(sessionId) {
      )
      AND s.status = 'COMPLETED'
      AND s.deleted_at IS NULL
-     AND s.created_at >= ss.actual_start_time + ${SALES_TIME_OFFSET_SQL}
-     AND s.created_at <= COALESCE(ss.actual_end_time + ${SALES_TIME_OFFSET_SQL}, UTC_TIMESTAMP() + INTERVAL 5 HOUR)
+     AND ${dateTimeColumnInTz('s.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+     AND ${dateTimeColumnInTz('s.created_at')} <= COALESCE(
+       ${dateTimeColumnInTz('ss.actual_end_time')},
+       ${currentDateTimeInTz()}
+     )
     WHERE ss.id = ?
   `, [sessionId]);
   return rows[0] || {};
@@ -77,8 +82,11 @@ async function getExpenseTotals(sessionId) {
      AND fv.payment_method = 'CASH'
      AND fv.status = 'APPROVED'
      AND fv.deleted_at IS NULL
-     AND fv.created_at >= ss.actual_start_time
-     AND fv.created_at <= COALESCE(ss.actual_end_time, NOW())
+     AND ${dateTimeColumnInTz('fv.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+     AND ${dateTimeColumnInTz('fv.created_at')} <= COALESCE(
+       ${dateTimeColumnInTz('ss.actual_end_time')},
+       ${currentDateTimeInTz()}
+     )
     WHERE ss.id = ?
   `, [sessionId]);
   return rows[0] || {};
@@ -108,8 +116,11 @@ async function getMovementTotals(sessionId) {
              END, ''
            ))
            AND cm.user_id = ss.user_id
-           AND cm.created_at >= ss.actual_start_time
-           AND cm.created_at <= COALESCE(ss.actual_end_time, NOW())
+           AND ${dateTimeColumnInTz('cm.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+           AND ${dateTimeColumnInTz('cm.created_at')} <= COALESCE(
+             ${dateTimeColumnInTz('ss.actual_end_time')},
+             ${currentDateTimeInTz()}
+           )
          )
        )
       WHERE ss.id = ?
@@ -128,15 +139,15 @@ async function closeSessionWithSummary(session) {
     getMovementTotals(session.id),
   ]);
 
-  const finalCash = roundMoney(
-    Number(session.initial_cash) +
-    Number(sales.cash_sales) +
-    Number(sales.cash_settlements) +
-    Number(sales.cash_refunds) +
-    Number(movements.cash_in) -
-    Number(movements.cash_out) -
-    Number(expenses.cash_expenses)
-  );
+  const finalCash = calculateExpectedCash({
+    initialCash: session.initial_cash,
+    cashSales: sales.cash_sales,
+    cashSettlements: sales.cash_settlements,
+    cashRefunds: sales.cash_refunds,
+    cashInMovements: movements.cash_in,
+    cashOutMovements: movements.cash_out,
+    cashExpenses: expenses.cash_expenses,
+  });
 
   await executeQuery(`
     UPDATE shift_sessions
@@ -149,7 +160,7 @@ async function closeSessionWithSummary(session) {
 
 async function closeShiftsAtMidnight() {
   try {
-    const pk = getPkNow();
+    const pk = await getReportNow();
     if (pk.hour < 1 || lastAutoCloseDate === pk.dateKey) return;
 
     const activeSessions = await executeQuery(`
@@ -157,7 +168,7 @@ async function closeShiftsAtMidnight() {
       FROM shift_sessions ss
       WHERE ss.status = 'ACTIVE'
         AND ss.actual_end_time IS NULL
-        AND DATE(CONVERT_TZ(ss.actual_start_time, '+00:00', '+05:00')) < ?
+        AND ${dateColumnInTz('ss.actual_start_time')} < ?
     `, [pk.dateKey]);
 
     if (activeSessions.length > 0) {

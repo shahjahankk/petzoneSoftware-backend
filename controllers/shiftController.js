@@ -4,9 +4,13 @@ const User = require('../models/User');
 const Branch = require('../models/Branch');
 const Sale = require('../models/Sale');
 const { pool, sqliteDb, useSQLite, executeQuery } = require('../config/database');
-const { SOURCE_TIMEZONE, REPORT_TIMEZONE } = require('../utils/reportDate');
-
-const roundMoney = (value) => Math.round((Number(value) || 0) * 100) / 100;
+const {
+  SOURCE_TIMEZONE,
+  REPORT_TIMEZONE,
+  dateTimeColumnInTz,
+  currentDateTimeInTz,
+} = require('../utils/reportDate');
+const { roundMoney, cashRefundAmountSql, calculateExpectedCash } = require('../utils/shiftCash');
 
 // @desc    Get all shifts
 // @route   GET /api/shifts
@@ -1057,10 +1061,7 @@ const getShiftSessionsReport = async (req, res, next) => {
         COALESCE(SUM(CASE WHEN (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT'))
           AND (s.payment_method IS NULL OR s.payment_method NOT IN ('REFUND', 'CASH_REFUND'))
           AND s.invoice_no NOT LIKE 'RET-%' THEN s.discount ELSE 0 END), 0) AS discount,
-        COALESCE(SUM(CASE WHEN s.payment_method IN ('REFUND', 'CASH_REFUND')
-                            OR s.payment_type IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT')
-                            OR s.invoice_no LIKE 'RET-%'
-                          THEN CASE WHEN COALESCE(s.payment_amount, 0) = 0 THEN s.total ELSE s.payment_amount END ELSE 0 END), 0) AS cash_refunds,
+        COALESCE(SUM(${cashRefundAmountSql('s')}), 0) AS cash_refunds,
         COALESCE(SUM(CASE WHEN s.payment_method = 'CARD'
           AND (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT'))
           AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS card_sales,
@@ -1087,8 +1088,11 @@ const getShiftSessionsReport = async (req, res, next) => {
        )
        AND s.status = 'COMPLETED'
        AND s.deleted_at IS NULL
-       AND s.created_at >= ss.actual_start_time + INTERVAL (5 - TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), NOW())) HOUR
-         AND s.created_at <= COALESCE(ss.actual_end_time + INTERVAL (5 - TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), NOW())) HOUR, UTC_TIMESTAMP() + INTERVAL 5 HOUR)
+       AND ${dateTimeColumnInTz('s.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+       AND ${dateTimeColumnInTz('s.created_at')} <= COALESCE(
+         ${dateTimeColumnInTz('ss.actual_end_time')},
+         ${currentDateTimeInTz()}
+       )
       WHERE ss.id IN (${placeholders})
       GROUP BY ss.id
     `, ids);
@@ -1115,8 +1119,11 @@ const getShiftSessionsReport = async (req, res, next) => {
        AND fv.payment_method = 'CASH'
        AND fv.status = 'APPROVED'
        AND fv.deleted_at IS NULL
-       AND fv.created_at >= ss.actual_start_time
-       AND fv.created_at <= COALESCE(ss.actual_end_time, NOW())
+       AND ${dateTimeColumnInTz('fv.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+       AND ${dateTimeColumnInTz('fv.created_at')} <= COALESCE(
+         ${dateTimeColumnInTz('ss.actual_end_time')},
+         ${currentDateTimeInTz()}
+       )
       WHERE ss.id IN (${placeholders})
       GROUP BY ss.id
     `, ids);
@@ -1145,8 +1152,11 @@ const getShiftSessionsReport = async (req, res, next) => {
                END, ''
              ))
              AND cm.user_id = ss.user_id
-             AND cm.created_at >= ss.actual_start_time
-             AND cm.created_at <= COALESCE(ss.actual_end_time, NOW())
+             AND ${dateTimeColumnInTz('cm.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+             AND ${dateTimeColumnInTz('cm.created_at')} <= COALESCE(
+               ${dateTimeColumnInTz('ss.actual_end_time')},
+               ${currentDateTimeInTz()}
+             )
            )
          )
         WHERE ss.id IN (${placeholders})
@@ -1183,7 +1193,15 @@ const getShiftSessionsReport = async (req, res, next) => {
       const finalCash = session.final_cash === null || session.final_cash === undefined
         ? null
         : Number(session.final_cash);
-      const expectedCash = roundMoney(initialCash + cashSales + cashSettlements + cashRefunds + cashInMovements - cashOutMovements - cashExpenses);
+      const expectedCash = calculateExpectedCash({
+        initialCash,
+        cashSales,
+        cashSettlements,
+        cashRefunds,
+        cashInMovements,
+        cashOutMovements,
+        cashExpenses,
+      });
 
       return {
         ...session,

@@ -5,6 +5,55 @@ const { format } = require('date-fns');
 const trashService = require('../services/trashService');
 const { dateColumnInTz, monthColumnInTz, yearColumnInTz } = require('../utils/reportDate');
 
+const shiftScopeMatchSql = `(
+  sh.scope_id = ?
+  OR sh.scope_id = CASE sh.scope_type
+    WHEN 'BRANCH' THEN (SELECT b.name FROM branches b WHERE b.id = ? LIMIT 1)
+    WHEN 'WAREHOUSE' THEN (SELECT w.name FROM warehouses w WHERE w.id = ? LIMIT 1)
+    ELSE NULL
+  END
+)`;
+
+const resolveVoucherShiftSession = async ({ user, requestedId, scopeType, scopeId }) => {
+  const hasRequestedId = requestedId !== undefined && requestedId !== null && requestedId !== '';
+  if (!scopeType || !scopeId) return { error: 'Select a scope before linking this voucher to a shift' };
+
+  if (hasRequestedId) {
+    const id = Number(requestedId);
+    if (!Number.isInteger(id) || id <= 0) return { error: 'Invalid shift session' };
+
+    const [rows] = await pool.execute(
+      `SELECT ss.id, ss.user_id
+       FROM shift_sessions ss
+       JOIN shifts sh ON sh.id = ss.shift_id
+       WHERE ss.id = ? AND sh.scope_type = ? AND ${shiftScopeMatchSql}
+       LIMIT 1`,
+      [id, scopeType, String(scopeId), String(scopeId), String(scopeId)]
+    );
+    if (!rows.length) return { error: 'Shift session does not match the voucher scope' };
+    if (user.role === 'CASHIER' && Number(rows[0].user_id) !== Number(user.id)) {
+      return { error: 'Cashiers can only link vouchers to their own shift' };
+    }
+    return { shiftSessionId: Number(rows[0].id) };
+  }
+
+  if (user.role !== 'CASHIER') return { shiftSessionId: null };
+  const [activeRows] = await pool.execute(
+    `SELECT ss.id
+     FROM shift_sessions ss
+     JOIN shifts sh ON sh.id = ss.shift_id
+     WHERE ss.user_id = ? AND ss.status = 'ACTIVE' AND ss.actual_end_time IS NULL
+       AND sh.scope_type = ? AND ${shiftScopeMatchSql}
+     ORDER BY ss.actual_start_time DESC
+     LIMIT 2`,
+    [user.id, scopeType, String(scopeId), String(scopeId), String(scopeId)]
+  );
+  if (activeRows.length !== 1) {
+    return { error: activeRows.length ? 'Select the shift for this cash expense' : 'An active shift is required for a cashier cash expense' };
+  }
+  return { shiftSessionId: Number(activeRows[0].id) };
+};
+
 // Get all financial vouchers with filters
 const getFinancialVouchers = async (req, res) => {
   try {
@@ -172,7 +221,7 @@ const createFinancialVoucher = async (req, res) => {
   try {
     const {
       type, category, categoryId, expenseCategory, paymentMethod, amount, description, reference,
-      scopeType, scopeId, notes, priority, dueDate, attachmentUrl, items
+      scopeType, scopeId, notes, priority, dueDate, attachmentUrl, items, shiftSessionId
     } = req.body;
 
     // Role-based validation
@@ -268,6 +317,18 @@ const createFinancialVoucher = async (req, res) => {
     // Direct post — no admin approval wait (counts in reports immediately)
     const status = 'APPROVED';
 
+    let linkedShiftSessionId = null;
+    if (type === 'EXPENSE' && String(paymentMethod || 'CASH').toUpperCase() === 'CASH') {
+      const shiftLink = await resolveVoucherShiftSession({
+        user,
+        requestedId: shiftSessionId,
+        scopeType: finalScopeType,
+        scopeId: finalScopeId,
+      });
+      if (shiftLink.error) return res.status(400).json({ success: false, message: shiftLink.error });
+      linkedShiftSessionId = shiftLink.shiftSessionId;
+    }
+
     // Create voucher data
     const voucherData = {
       voucherNo,
@@ -281,6 +342,7 @@ const createFinancialVoucher = async (req, res) => {
       reference: reference || '',
       scopeType: finalScopeType,
       scopeId: finalScopeId,
+      shiftSessionId: linkedShiftSessionId,
       userId: user.id,
       userName: user.name || user.username,
       userRole: user.role,
@@ -340,6 +402,33 @@ const updateFinancialVoucher = async (req, res) => {
         success: false,
         message: 'Financial voucher not found'
       });
+    }
+
+    const hasShiftSessionId = Object.prototype.hasOwnProperty.call(updateData, 'shiftSessionId')
+      || Object.prototype.hasOwnProperty.call(updateData, 'shift_session_id');
+    if (hasShiftSessionId) {
+      const nextType = updateData.type || voucher.type;
+      const nextPaymentMethod = updateData.paymentMethod || updateData.payment_method || voucher.paymentMethod;
+      if (nextType === 'EXPENSE' && String(nextPaymentMethod || '').toUpperCase() === 'CASH') {
+        const requestedId = Object.prototype.hasOwnProperty.call(updateData, 'shiftSessionId')
+          ? updateData.shiftSessionId
+          : updateData.shift_session_id;
+        if (requestedId === undefined || requestedId === null || requestedId === '') {
+          updateData.shift_session_id = null;
+        } else {
+          const shiftLink = await resolveVoucherShiftSession({
+            user: req.user,
+            requestedId,
+            scopeType: updateData.scopeType || updateData.scope_type || voucher.scopeType,
+            scopeId: updateData.scopeId || updateData.scope_id || voucher.scopeId,
+          });
+          if (shiftLink.error) return res.status(400).json({ success: false, message: shiftLink.error });
+          updateData.shift_session_id = shiftLink.shiftSessionId;
+        }
+      } else {
+        updateData.shift_session_id = null;
+      }
+      delete updateData.shiftSessionId;
     }
 
     if (updateData.categoryId) {

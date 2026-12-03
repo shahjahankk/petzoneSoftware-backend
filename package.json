@@ -11,7 +11,8 @@
     "start": "node server.js",
     "prod": "NODE_ENV=production node server.js",
     "cpanel": "NODE_ENV=production node server.js",
-    "build": "echo 'Backend build completed - Node.js application ready for production'"
+    "build": "echo 'Backend build completed - Node.js application ready for production'",
+    "migrate:financial-voucher-shift-session": "node scripts/add-financial-voucher-shift-session.js"
   },
   "keywords": [
     "pos",

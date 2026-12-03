@@ -4,6 +4,7 @@ const { dateColumnInTz } = require('../utils/reportDate');
 class FinancialVoucher {
   constructor(data) {
     this.id = data.id;
+    this.shiftSessionId = data.shift_session_id;
     this.voucherNo = data.voucher_no;
     this.type = data.type; // 'INCOME', 'EXPENSE', 'TRANSFER'
     this.category = data.category; // 'SALES', 'EXPENSE', 'TRANSFER', 'ADJUSTMENT'
@@ -35,18 +36,19 @@ class FinancialVoucher {
     const {
       voucherNo, type, category, expenseCategory, paymentMethod, amount, description, reference,
       scopeType, scopeId, userId, userName, userRole, status = 'PENDING',
-      approvedBy, approvalNotes, rejectionReason, priority = 'MEDIUM', dueDate, attachmentUrl, notes
+      approvedBy, approvalNotes, rejectionReason, priority = 'MEDIUM', dueDate, attachmentUrl, notes,
+      shiftSessionId
     } = voucherData;
 
     const result = await pool.execute(
       `INSERT INTO financial_vouchers (
         voucher_no, type, category, expense_category, payment_method, amount, description, reference,
-        scope_type, scope_id, user_id, user_name, user_role, status,
+        scope_type, scope_id, user_id, shift_session_id, user_name, user_role, status,
         approved_by, approval_notes, rejection_reason, priority, due_date, attachment_url, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
       [
         voucherNo, type, category, expenseCategory, paymentMethod, amount, description, reference,
-        scopeType, scopeId, userId, userName, userRole, status,
+        scopeType, scopeId, userId, shiftSessionId || null, userName, userRole, status,
         approvedBy, approvalNotes, rejectionReason, priority, dueDate, attachmentUrl, notes
       ]
     );
@@ -289,7 +291,7 @@ class FinancialVoucher {
   async update(updateData) {
     const allowedFields = [
       'type', 'category', 'category_id', 'expense_category', 'payment_method', 'amount', 'description', 'reference',
-      'scope_type', 'scope_id', 'status', 'approved_by', 'notes'
+      'scope_type', 'scope_id', 'shift_session_id', 'status', 'approved_by', 'notes'
     ];
 
     const updateFields = [];

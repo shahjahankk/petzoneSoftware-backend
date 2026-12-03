@@ -11,6 +11,7 @@ const {
   currentDateTimeInTz,
 } = require('../utils/reportDate');
 const { roundMoney, cashRefundAmountSql, calculateExpectedCash } = require('../utils/shiftCash');
+const { ensureSchema: ensureCompanyLedgerSchema } = require('../services/companyLedgerService');
 
 // @desc    Get all shifts
 // @route   GET /api/shifts
@@ -965,12 +966,12 @@ const getShiftSessionsReport = async (req, res, next) => {
       params.push(status);
     }
     if (branchId) {
-      where.push("s.scope_type = 'BRANCH' AND s.scope_id = ?");
-      params.push(branchId);
+      where.push("s.scope_type = 'BRANCH' AND (s.scope_id = ? OR s.scope_id = (SELECT b.name FROM branches b WHERE b.id = ? LIMIT 1))");
+      params.push(branchId, branchId);
     }
     if (warehouseId) {
-      where.push("s.scope_type = 'WAREHOUSE' AND s.scope_id = ?");
-      params.push(warehouseId);
+      where.push("s.scope_type = 'WAREHOUSE' AND (s.scope_id = ? OR s.scope_id = (SELECT w.name FROM warehouses w WHERE w.id = ? LIMIT 1))");
+      params.push(warehouseId, warehouseId);
     }
 
     const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
@@ -1047,7 +1048,7 @@ const getShiftSessionsReport = async (req, res, next) => {
           AND (s.payment_method IS NULL OR s.payment_method NOT IN ('REFUND', 'CASH_REFUND'))
           AND s.invoice_no NOT LIKE 'RET-%' THEN s.total ELSE 0 END), 0) AS total_sales,
         COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
-          AND (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT'))
+          AND (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT', 'PARTIAL_PAYMENT'))
           AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS cash_sales,
         COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
           AND s.payment_type = 'OUTSTANDING_SETTLEMENT'
@@ -1114,23 +1115,27 @@ const getShiftSessionsReport = async (req, res, next) => {
            END, ''
          )
         )
-       AND fv.user_id = ss.user_id
        AND fv.type = 'EXPENSE'
        AND fv.payment_method = 'CASH'
        AND fv.status = 'APPROVED'
        AND fv.deleted_at IS NULL
-       AND ${dateTimeColumnInTz('fv.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
-       AND ${dateTimeColumnInTz('fv.created_at')} <= COALESCE(
-         ${dateTimeColumnInTz('ss.actual_end_time')},
-         ${currentDateTimeInTz()}
+       AND (
+         fv.shift_session_id = ss.id
+         OR (
+           fv.shift_session_id IS NULL
+           AND fv.user_id = ss.user_id
+           AND ${dateTimeColumnInTz('fv.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+           AND ${dateTimeColumnInTz('fv.created_at')} <= COALESCE(
+             ${dateTimeColumnInTz('ss.actual_end_time')},
+             ${currentDateTimeInTz()}
+           )
+         )
        )
       WHERE ss.id IN (${placeholders})
       GROUP BY ss.id
     `, ids);
 
-    let movementRows = [];
-    try {
-      movementRows = await executeQuery(`
+    const movementRows = await executeQuery(`
         SELECT ss.id AS session_id,
           COALESCE(SUM(CASE WHEN cm.direction = 'IN' THEN cm.amount ELSE 0 END), 0) AS cash_in_movements,
           COALESCE(SUM(CASE WHEN cm.direction = 'OUT' THEN cm.amount ELSE 0 END), 0) AS cash_out_movements
@@ -1162,9 +1167,53 @@ const getShiftSessionsReport = async (req, res, next) => {
         WHERE ss.id IN (${placeholders})
         GROUP BY ss.id
       `, ids);
-    } catch (error) {
-      if (!/ER_NO_SUCH_TABLE|doesn't exist|does not exist/i.test(error.message)) throw error;
-    }
+
+    await ensureCompanyLedgerSchema();
+    const supplierPaymentRows = await executeQuery(`
+      SELECT ss.id AS session_id,
+        COALESCE(SUM(
+          CASE
+            WHEN cle.entry_type = 'PAYMENT'
+              THEN COALESCE(cle.credit_amount, 0) - COALESCE(cle.debit_amount, 0)
+            WHEN cle.entry_type = 'ADJUSTMENT'
+              AND cle.reference_type = 'PURCHASE_ORDER_EDIT'
+              THEN COALESCE(cle.credit_amount, 0) - COALESCE(cle.debit_amount, 0)
+            ELSE 0
+          END
+        ), 0) AS cash_supplier_payments
+      FROM shift_sessions ss
+      JOIN shifts sh ON sh.id = ss.shift_id
+      LEFT JOIN company_ledger_entries cle
+        ON cle.created_by = ss.user_id
+       AND UPPER(COALESCE(cle.payment_method, '')) = 'CASH'
+       AND (
+         cle.entry_type = 'PAYMENT'
+         OR (cle.entry_type = 'ADJUSTMENT' AND cle.reference_type = 'PURCHASE_ORDER_EDIT')
+       )
+       AND (
+         cle.scope_type IS NULL
+         OR (
+           cle.scope_type = sh.scope_type
+           AND (
+             cle.scope_id = sh.scope_id
+             OR cle.scope_id = COALESCE(
+               CASE sh.scope_type
+                 WHEN 'BRANCH' THEN (SELECT b.name FROM branches b WHERE b.id = sh.scope_id LIMIT 1)
+                 WHEN 'WAREHOUSE' THEN (SELECT w.name FROM warehouses w WHERE w.id = sh.scope_id LIMIT 1)
+                 ELSE NULL
+               END, ''
+             )
+           )
+         )
+       )
+       AND ${dateTimeColumnInTz('cle.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+       AND ${dateTimeColumnInTz('cle.created_at')} <= COALESCE(
+         ${dateTimeColumnInTz('ss.actual_end_time')},
+         ${currentDateTimeInTz()}
+       )
+      WHERE ss.id IN (${placeholders})
+      GROUP BY ss.id
+    `, ids);
 
     const salesBySession = {};
     salesRows.forEach((row) => {
@@ -1178,17 +1227,24 @@ const getShiftSessionsReport = async (req, res, next) => {
     movementRows.forEach((row) => {
       movementsBySession[String(row.session_id)] = row;
     });
+    const supplierPaymentsBySession = {};
+    supplierPaymentRows.forEach((row) => {
+      supplierPaymentsBySession[String(row.session_id)] = row;
+    });
 
     const data = sessions.map((session) => {
       const agg = salesBySession[String(session.id)] || {};
       const expenseAgg = expensesBySession[String(session.id)] || {};
       const movementAgg = movementsBySession[String(session.id)] || {};
+      const supplierPaymentAgg = supplierPaymentsBySession[String(session.id)] || {};
       const initialCash = roundMoney(session.initial_cash);
       const cashSales = roundMoney(agg.cash_sales);
       const cashSettlements = roundMoney(agg.cash_settlements);
       const cashRefunds = roundMoney(agg.cash_refunds);
       const cashInMovements = roundMoney(movementAgg.cash_in_movements);
-      const cashOutMovements = roundMoney(movementAgg.cash_out_movements);
+      const recordedCashOut = roundMoney(movementAgg.cash_out_movements);
+      const cashSupplierPayments = roundMoney(supplierPaymentAgg.cash_supplier_payments);
+      const cashOutMovements = roundMoney(recordedCashOut + cashSupplierPayments);
       const cashExpenses = roundMoney(expenseAgg.cash_expenses);
       const finalCash = session.final_cash === null || session.final_cash === undefined
         ? null
@@ -1196,10 +1252,12 @@ const getShiftSessionsReport = async (req, res, next) => {
       const expectedCash = calculateExpectedCash({
         initialCash,
         cashSales,
+        partialCash: agg.partial_cash,
         cashSettlements,
         cashRefunds,
         cashInMovements,
-        cashOutMovements,
+        cashOutMovements: recordedCashOut,
+        cashSupplierPayments,
         cashExpenses,
       });
 

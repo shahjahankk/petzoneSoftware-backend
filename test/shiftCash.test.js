@@ -16,10 +16,30 @@ test('expected cash includes every signed cash adjustment', () => {
     cashRefunds: -2000,
     cashInMovements: 4000,
     cashOutMovements: 1000,
+    cashSupplierPayments: 500,
     cashExpenses: 8240,
   });
 
-  assert.equal(expected, 464520);
+  assert.equal(expected, 464020);
+});
+
+test('cash paid to suppliers reduces expected drawer cash', () => {
+  const expected = calculateExpectedCash({
+    initialCash: 10000,
+    cashSupplierPayments: 2500,
+  });
+
+  assert.equal(expected, 7500);
+});
+
+test('partial cash payment increases expected drawer cash separately from cash sales', () => {
+  const expected = calculateExpectedCash({
+    initialCash: 18200,
+    cashSales: 62250,
+    partialCash: 3000,
+  });
+
+  assert.equal(expected, 83450);
 });
 
 test('cash refund SQL limits returns to cash tenders and treats refunds as outflow', () => {
@@ -27,6 +47,7 @@ test('cash refund SQL limits returns to cash tenders and treats refunds as outfl
 
   assert.match(sql, /payment_method[\s\S]*'CASH', 'CASH_REFUND', 'REFUND'/);
   assert.match(sql, /THEN -ABS/);
+  assert.match(sql, /NOT EXISTS[\s\S]*sales_returns[\s\S]*'CANCELLED', 'REJECTED'/);
 });
 
 test('report time expressions convert source timestamps to the configured business timezone', () => {

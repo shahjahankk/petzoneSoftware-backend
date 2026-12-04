@@ -67,11 +67,11 @@ test('cash report supports sessions when financial vouchers lack the session col
         id: 9,
         shift_id: 4,
         user_id: 12,
-        status: 'ENDED',
+        status: 'OPEN',
         actual_start_time: '2026-12-03 08:00:00',
-        actual_end_time: '2026-12-03 16:00:00',
+        actual_end_time: null,
         initial_cash: 100,
-        final_cash: 150,
+        final_cash: null,
       }];
     }
     if (sql.includes('AS bill_count')) {
@@ -90,7 +90,14 @@ test('cash report supports sessions when financial vouchers lack the session col
         credit_sales: 0,
       }];
     }
-    if (sql.includes('AS unassigned_cash_sales')) return [{ unassigned_cash_sales: 20 }];
+    if (sql.includes('AS unassigned_cash_sales')) {
+      return [{
+        unassigned_cash_sales: 20,
+        unassigned_partial_cash: 5,
+        unassigned_cash_settlements: 2,
+        unassigned_cash_refunds: -3,
+      }];
+    }
     if (sql.includes("SHOW COLUMNS FROM financial_vouchers")) return [];
     if (sql.includes('AS cash_expenses')) return [{ session_id: 9, cash_expenses: 0 }];
     if (sql.includes('AS cash_in_movements')) {
@@ -127,8 +134,18 @@ test('cash report supports sessions when financial vouchers lack the session col
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.totals.cash_sales, 50);
+  assert.equal(response.body.totals.final_cash, null);
+  assert.equal(response.body.totals.cash_difference, null);
   assert.equal(response.body.totals.unassigned_cash_sales, 20);
-  assert.match(queries.find((sql) => sql.includes('AS unassigned_cash_sales')), /NOT EXISTS/);
+  assert.equal(response.body.totals.unassigned_partial_cash, 5);
+  assert.equal(response.body.totals.unassigned_cash_settlements, 2);
+  assert.equal(response.body.totals.unassigned_cash_refunds, -3);
+  const salesSql = queries.find((sql) => sql.includes('AS bill_count'));
+  assert.match(salesSql, /s\.created_at >= CONVERT_TZ\(ss\.actual_start_time/);
+  assert.doesNotMatch(salesSql, /CONVERT_TZ\(s\.created_at/);
+  const unassignedSql = queries.find((sql) => sql.includes('AS unassigned_cash_sales'));
+  assert.match(unassignedSql, /NOT EXISTS/);
+  assert.match(unassignedSql, /s\.created_at >= CONVERT_TZ\(unassigned_ss\.actual_start_time/);
   assert.match(queries.find((sql) => sql.includes('AS cash_expenses')), /fv\.user_id = ss\.user_id/);
   assert.doesNotMatch(queries.find((sql) => sql.includes('AS cash_expenses')), /fv\.shift_session_id/);
   assert.match(queries.find((sql) => sql.includes('AS cash_supplier_payments')), /COLLATE utf8mb4_general_ci/);

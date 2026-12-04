@@ -1117,6 +1117,7 @@ const getShiftSessionsReport = async (req, res, next) => {
 
     const ids = sessions.map((session) => session.id);
     const placeholders = ids.map(() => '?').join(',');
+    // Sales.created_at is stored as Pakistan-local wall time; convert only session bounds.
     const salesRows = await executeQuery(`
       SELECT
         ss.id AS session_id,
@@ -1169,8 +1170,8 @@ const getShiftSessionsReport = async (req, res, next) => {
        )
        AND s.status = 'COMPLETED'
        AND s.deleted_at IS NULL
-       AND ${dateTimeColumnInTz('s.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
-       AND ${dateTimeColumnInTz('s.created_at')} <= COALESCE(
+       AND s.created_at >= ${dateTimeColumnInTz('ss.actual_start_time')}
+       AND s.created_at <= COALESCE(
          ${dateTimeColumnInTz('ss.actual_end_time')},
          ${currentDateTimeInTz()}
        )
@@ -1206,7 +1207,14 @@ const getShiftSessionsReport = async (req, res, next) => {
     const unassignedSalesRows = await executeQuery(`
       SELECT COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
         AND (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT', 'PARTIAL_PAYMENT'))
-        AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS unassigned_cash_sales
+        AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS unassigned_cash_sales,
+        COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
+          AND s.payment_type = 'PARTIAL_PAYMENT'
+          AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS unassigned_partial_cash,
+        COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
+          AND s.payment_type = 'OUTSTANDING_SETTLEMENT'
+          AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS unassigned_cash_settlements,
+        COALESCE(SUM(${cashRefundAmountSql('s')}), 0) AS unassigned_cash_refunds
       FROM sales s
       WHERE ${unassignedSaleWhere.join(' AND ')}
         AND NOT EXISTS (
@@ -1225,14 +1233,18 @@ const getShiftSessionsReport = async (req, res, next) => {
                 END, ''
               )
             )
-            AND ${dateTimeColumnInTz('s.created_at')} >= ${dateTimeColumnInTz('unassigned_ss.actual_start_time')}
-            AND ${dateTimeColumnInTz('s.created_at')} <= COALESCE(
+            AND s.created_at >= ${dateTimeColumnInTz('unassigned_ss.actual_start_time')}
+            AND s.created_at <= COALESCE(
               ${dateTimeColumnInTz('unassigned_ss.actual_end_time')},
               ${currentDateTimeInTz()}
             )
         )
     `, unassignedSaleParams);
-    const unassignedCashSales = roundMoney(unassignedSalesRows[0]?.unassigned_cash_sales);
+    const unassignedCash = unassignedSalesRows[0] || {};
+    const unassignedCashSales = roundMoney(unassignedCash.unassigned_cash_sales);
+    const unassignedPartialCash = roundMoney(unassignedCash.unassigned_partial_cash);
+    const unassignedCashSettlements = roundMoney(unassignedCash.unassigned_cash_settlements);
+    const unassignedCashRefunds = roundMoney(unassignedCash.unassigned_cash_refunds);
 
     const voucherSessionColumns = await executeQuery(
       "SHOW COLUMNS FROM financial_vouchers LIKE 'shift_session_id'"
@@ -1467,7 +1479,12 @@ const getShiftSessionsReport = async (req, res, next) => {
       expected_cash: 0,
       cash_difference: 0,
     });
+    if (!data.some((row) => row.final_cash !== null)) totals.final_cash = null;
+    if (!data.some((row) => row.cash_difference !== null)) totals.cash_difference = null;
     totals.unassigned_cash_sales = unassignedCashSales;
+    totals.unassigned_partial_cash = unassignedPartialCash;
+    totals.unassigned_cash_settlements = unassignedCashSettlements;
+    totals.unassigned_cash_refunds = unassignedCashRefunds;
 
     res.json({
       success: true,

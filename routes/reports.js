@@ -85,7 +85,7 @@ function proxyToWarehouse(req, res) {
 // Dashboard counters are cheap OLTP counts, not analytics reports.
 router.get('/summary', reportsController.getReportsSummary);
 
-// Shift cash report served directly from POS backend (OLTP).
+// Shift cash reconciliation reads the live shift-session and cash-movement records.
 const shiftController = require('../controllers/shiftController');
 const { requireCashier } = require('../middleware/rbac');
 router.get('/shifts', requireCashier, shiftController.getShiftSessionsReport);

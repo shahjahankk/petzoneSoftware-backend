@@ -40,12 +40,7 @@ const getSales = async (req, res, next) => {
     const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
     const parsedPage = Math.max(parseInt(page, 10) || 1, 1);
     const offset = (parsedPage - 1) * parsedLimit;
-    let whereConditions = [
-      's.deleted_at IS NULL',
-      "(s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND','CASH_REFUND','CREDIT_REFUND_SETTLEMENT'))",
-      "(s.payment_method IS NULL OR s.payment_method NOT IN ('REFUND','CASH_REFUND'))",
-      "s.invoice_no NOT LIKE 'RET-%'"
-    ];
+    let whereConditions = ['s.deleted_at IS NULL'];
     let params = [];
 
     // Apply role-based filtering
@@ -54,7 +49,7 @@ const getSales = async (req, res, next) => {
       // Get branch name and ID if not already available
       let userBranchName = req.user.branchName;
       let userBranchId = req.user.branchId;
-      
+
       if (!userBranchName && userBranchId) {
         const [branches] = await pool.execute('SELECT id, name FROM branches WHERE id = ?', [userBranchId]);
         if (branches.length > 0) {
@@ -62,19 +57,19 @@ const getSales = async (req, res, next) => {
           userBranchId = branches[0].id;
         }
       }
-      
+
       if (userBranchName && userBranchId) {
         // Handle both string (branch name) and number (branch ID) comparisons for scope_id
         // Sales table might have scope_id as either branch name (string) or branch ID (number)
         whereConditions.push(`(
           s.scope_type = 'BRANCH' AND (
-            CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(? AS CHAR) COLLATE utf8mb4_bin OR 
+            CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(? AS CHAR) COLLATE utf8mb4_bin OR
             CAST(s.scope_id AS UNSIGNED) = ? OR
             CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(? AS CHAR) COLLATE utf8mb4_bin
           )
         )`);
         params.push(userBranchName, userBranchId, String(userBranchId));
-        
+
       } else if (userBranchName) {
         // Fallback: only branch name available
         whereConditions.push(`(
@@ -83,24 +78,24 @@ const getSales = async (req, res, next) => {
           )
         )`);
         params.push(userBranchName);
-        
+
       } else {
         whereConditions.push('s.scope_type = ?');
         params.push('BRANCH');
-        
+
       }
     } else if (req.user.role === 'WAREHOUSE_KEEPER') {
       // Filter by warehouse - get warehouse name if not already available
       let userWarehouseName = req.user.warehouseName;
       let userWarehouseId = req.user.warehouseId;
-      
+
       if (!userWarehouseName && userWarehouseId) {
         const [warehouses] = await pool.execute('SELECT name FROM warehouses WHERE id = ?', [userWarehouseId]);
         if (warehouses.length > 0) {
           userWarehouseName = warehouses[0].name;
         }
       }
-      
+
       if (userWarehouseName) {
         // Filter by warehouse name and ID (handle both string and number comparisons)
         whereConditions.push(`(
@@ -111,7 +106,7 @@ const getSales = async (req, res, next) => {
           )
         )`);
         params.push(userWarehouseName, String(userWarehouseId || ''), userWarehouseId);
-        
+
       } else if (userWarehouseId) {
         // Fallback: only warehouse ID available
         whereConditions.push(`(
@@ -121,117 +116,80 @@ const getSales = async (req, res, next) => {
           )
         )`);
         params.push(String(userWarehouseId), userWarehouseId);
-        
+
       } else {
         // No warehouse info available, only filter by type
         whereConditions.push('s.scope_type = ?');
         params.push('WAREHOUSE');
-        
+
       }
     } else if (req.user.role === 'ADMIN') {
-      // Admin can filter by scopeType and/or scopeId. Resolve both name and ID
-      // without string-mutating existing clauses to avoid cross-scope leakage.
+      // Admin can filter by scopeType and/or scopeId
       if (scopeType && scopeType !== 'all') {
-        if (scopeType === 'BRANCH') {
-          if (scopeId && scopeId !== 'all') {
-            const isNumeric = /^\d+$/.test(String(scopeId));
-            if (isNumeric) {
-              const [branches] = await pool.execute('SELECT id, name FROM branches WHERE id = ?', [parseInt(scopeId)]);
-              if (branches.length > 0) {
-                whereConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-                params.push('BRANCH', branches[0].name, String(scopeId), parseInt(scopeId));
-              } else {
-                whereConditions.push('(s.scope_type = ? AND s.scope_id = ?)');
-                params.push('BRANCH', String(scopeId));
-              }
+        whereConditions.push('s.scope_type = ?');
+        params.push(scopeType);
+
+        // If scopeId is also provided, handle both name (string) and ID (number) matching
+        if (scopeId && scopeId !== 'all') {
+          // Check if scopeId is numeric (branch/warehouse ID) or string (name)
+          const isNumeric = /^\d+$/.test(String(scopeId));
+
+          if (scopeType === 'BRANCH' && isNumeric) {
+            // If scopeId is numeric, get branch name to match against sales.scope_id
+            const [branches] = await pool.execute('SELECT name FROM branches WHERE id = ?', [parseInt(scopeId)]);
+            if (branches.length > 0) {
+              whereConditions.push('(s.scope_id = ? OR s.scope_id = ?)');
+              params.push(branches[0].name, String(scopeId));
             } else {
-              const [branches] = await pool.execute('SELECT id, name FROM branches WHERE name = ?', [scopeId]);
-              if (branches.length > 0) {
-                whereConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-                params.push('BRANCH', scopeId, String(branches[0].id), parseInt(branches[0].id));
-              } else {
-                whereConditions.push('(s.scope_type = ? AND s.scope_id = ?)');
-                params.push('BRANCH', scopeId);
-              }
+              // Branch not found, match by ID as string
+              whereConditions.push('s.scope_id = ?');
+              params.push(String(scopeId));
+            }
+          } else if (scopeType === 'WAREHOUSE' && isNumeric) {
+            // If scopeId is numeric, get warehouse name to match against sales.scope_id
+            const [warehouses] = await pool.execute('SELECT name FROM warehouses WHERE id = ?', [parseInt(scopeId)]);
+            if (warehouses.length > 0) {
+              whereConditions.push('(s.scope_id = ? OR s.scope_id = ?)');
+              params.push(warehouses[0].name, String(scopeId));
+            } else {
+              // Warehouse not found, match by ID as string
+              whereConditions.push('s.scope_id = ?');
+              params.push(String(scopeId));
             }
           } else {
-            whereConditions.push('s.scope_type = ?');
-            params.push('BRANCH');
-          }
-        } else if (scopeType === 'WAREHOUSE') {
-          if (scopeId && scopeId !== 'all') {
-            const isNumeric = /^\d+$/.test(String(scopeId));
-            if (isNumeric) {
-              const [warehouses] = await pool.execute('SELECT id, name FROM warehouses WHERE id = ?', [parseInt(scopeId)]);
-              if (warehouses.length > 0) {
-                whereConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-                params.push('WAREHOUSE', warehouses[0].name, String(scopeId), parseInt(scopeId));
-              } else {
-                whereConditions.push('(s.scope_type = ? AND s.scope_id = ?)');
-                params.push('WAREHOUSE', String(scopeId));
-              }
-            } else {
-              const [warehouses] = await pool.execute('SELECT id, name FROM warehouses WHERE name = ?', [scopeId]);
-              if (warehouses.length > 0) {
-                whereConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-                params.push('WAREHOUSE', scopeId, String(warehouses[0].id), parseInt(warehouses[0].id));
-              } else {
-                whereConditions.push('(s.scope_type = ? AND s.scope_id = ?)');
-                params.push('WAREHOUSE', scopeId);
-              }
-            }
-          } else {
-            whereConditions.push('s.scope_type = ?');
-            params.push('WAREHOUSE');
-          }
-        } else {
-          whereConditions.push('s.scope_type = ?');
-          params.push(scopeType);
-          if (scopeId && scopeId !== 'all') {
+            // scopeId is a string (name), match directly
             whereConditions.push('(s.scope_id = ? OR s.scope_id = ?)');
             params.push(scopeId, String(scopeId));
           }
         }
       } else if (scopeId && scopeId !== 'all') {
-        // If only scopeId is provided without scopeType, match by either branch or warehouse
+        // If only scopeId is provided without scopeType, try to match by both BRANCH and WAREHOUSE
         const isNumeric = /^\d+$/.test(String(scopeId));
-        const idNum = isNumeric ? parseInt(scopeId) : null;
-        const scopeConditions = [];
-        const scopeParams = [];
 
         if (isNumeric) {
-          const [branches] = await pool.execute('SELECT id, name FROM branches WHERE id = ?', [idNum]);
-          for (const b of branches) {
-            scopeConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-            scopeParams.push('BRANCH', b.name, String(scopeId), idNum);
+          // Try to find branch or warehouse with this ID
+          const [branches] = await pool.execute('SELECT name FROM branches WHERE id = ?', [parseInt(scopeId)]);
+          const [warehouses] = await pool.execute('SELECT name FROM warehouses WHERE id = ?', [parseInt(scopeId)]);
+
+          if (branches.length > 0) {
+            whereConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ?))');
+            params.push('BRANCH', branches[0].name, String(scopeId));
           }
-          const [warehouses] = await pool.execute('SELECT id, name FROM warehouses WHERE id = ?', [idNum]);
-          for (const w of warehouses) {
-            scopeConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-            scopeParams.push('WAREHOUSE', w.name, String(scopeId), idNum);
+          if (warehouses.length > 0) {
+            if (branches.length > 0) {
+              // Add OR condition for warehouse
+              whereConditions[whereConditions.length - 1] = whereConditions[whereConditions.length - 1].replace(')', '') + ' OR (s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ?)))';
+              params.push('WAREHOUSE', warehouses[0].name, String(scopeId));
+            } else {
+              whereConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ?))');
+              params.push('WAREHOUSE', warehouses[0].name, String(scopeId));
+            }
           }
         } else {
-          const [branches] = await pool.execute('SELECT id, name FROM branches WHERE name = ?', [scopeId]);
-          for (const b of branches) {
-            scopeConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-            scopeParams.push('BRANCH', scopeId, String(b.id), parseInt(b.id));
-          }
-          const [warehouses] = await pool.execute('SELECT id, name FROM warehouses WHERE name = ?', [scopeId]);
-          for (const w of warehouses) {
-            scopeConditions.push('(s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ? OR CAST(s.scope_id AS UNSIGNED) = ?))');
-            scopeParams.push('WAREHOUSE', scopeId, String(w.id), parseInt(w.id));
-          }
-          if (scopeConditions.length === 0) {
-            scopeConditions.push('((s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ?)) OR (s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ?)))');
-            scopeParams.push('BRANCH', scopeId, String(scopeId), 'WAREHOUSE', scopeId, String(scopeId));
-          }
+          // scopeId is a string, match by name for both BRANCH and WAREHOUSE
+          whereConditions.push('((s.scope_type = ? AND s.scope_id = ?) OR (s.scope_type = ? AND s.scope_id = ?))');
+          params.push('BRANCH', scopeId, 'WAREHOUSE', scopeId);
         }
-
-        if (scopeConditions.length > 0) {
-          whereConditions.push(`(${scopeConditions.join(' OR ')})`);
-          params.push(...scopeParams);
-        }
-        // If nothing found, do not restrict (admin still sees all or other filters apply)
       }
       // If neither scopeType nor scopeId is provided, show all sales (no scope filtering)
     }
@@ -291,41 +249,26 @@ const getSales = async (req, res, next) => {
     }
 
     // Admin scope search by branch/warehouse name or id
-    // When scopeType is explicitly set (BRANCH/WAREHOUSE), use exact name matching
-    // to avoid partial matching across similar branch/warehouse names
     if (scopeSearch && req.user.role === 'ADMIN') {
       const term = `%${scopeSearch}%`;
-      // When scopeType is BRANCH or WAREHOUSE, use EXISTS with exact name matching
-      // Otherwise allow scope_id LIKE matching for unscoped search
-      if (scopeType && scopeType !== 'all') {
-        // scopeType is set - use EXISTS subquery with the provided scopeId/name
-        whereConditions.push(`
-          s.scope_type = ?
-          AND EXISTS (
-            SELECT 1 FROM branches b
-            WHERE b.scope_type = ? AND b.id = s.scope_id
-          )
-        `);
-        params.push('BRANCH', 'BRANCH');
-        // If specific scopeId provided, also match by name exactly
-        if (scopeId && scopeId !== 'all') {
-          whereConditions.push('AND (b.name = ? OR w.name = ?)');
-          params.push(scopeId, scopeId);
-        }
-      } else {
-        // No scopeType filter - use LIKE on scope_id for broad search
-        whereConditions.push(`
+      whereConditions.push(`
+        (
           s.scope_id LIKE ?
-        `);
-        params.push(term);
-      }
-    }
-    
-    // If scopeSearch is used but scopeType is not set, default to BRANCH for filtering
-    // This ensures scope search returns meaningful results even when scopeType filter is 'all'
-    if (scopeSearch && req.user.role === 'ADMIN' && !scopeType) {
-      whereConditions.push('s.scope_type = ?');
-      params.push('BRANCH');
+          OR (
+            s.scope_type = 'BRANCH' AND EXISTS (
+              SELECT 1 FROM branches b
+              WHERE b.id = s.scope_id OR b.name LIKE ?
+            )
+          )
+          OR (
+            s.scope_type = 'WAREHOUSE' AND EXISTS (
+              SELECT 1 FROM warehouses w
+              WHERE w.id = s.scope_id OR w.name LIKE ?
+            )
+          )
+        )
+      `);
+      params.push(term, term, term);
     }
 
     const whereClause = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
@@ -340,7 +283,7 @@ const getSales = async (req, res, next) => {
 
     // Summary aggregates across all matching rows (not limited by pagination)
     const [summaryRows] = await pool.execute(`
-      SELECT 
+      SELECT
         COUNT(*) as totalTransactions,
         COALESCE(SUM(s.total), 0) as totalSales,
         SUM(CASE WHEN s.payment_status = 'COMPLETED' THEN 1 ELSE 0 END) as completedSales,
@@ -360,7 +303,7 @@ const getSales = async (req, res, next) => {
     };
 
     const [sales] = await pool.execute(`
-      SELECT 
+      SELECT
         s.*,
         u.username,
         u.email,
@@ -370,14 +313,14 @@ const getSales = async (req, res, next) => {
       LEFT JOIN users u ON s.user_id = u.id
       LEFT JOIN branches b ON (
         s.scope_type = 'BRANCH' AND (
-          CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(b.name AS CHAR) COLLATE utf8mb4_bin OR 
+          CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(b.name AS CHAR) COLLATE utf8mb4_bin OR
           CAST(s.scope_id AS UNSIGNED) = b.id OR
           CAST(b.id AS CHAR) COLLATE utf8mb4_bin = CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin
         )
       )
       LEFT JOIN warehouses w ON (
         s.scope_type = 'WAREHOUSE' AND (
-          CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(w.name AS CHAR) COLLATE utf8mb4_bin OR 
+          CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(w.name AS CHAR) COLLATE utf8mb4_bin OR
           CAST(s.scope_id AS UNSIGNED) = w.id OR
           CAST(w.id AS CHAR) COLLATE utf8mb4_bin = CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin
         )
@@ -397,12 +340,12 @@ const getSales = async (req, res, next) => {
 
     // Debug: Log payment method values
 
-    
+
 
     // Get sales items for each sale
     const salesWithItems = await Promise.all(salesForList.map(async (sale) => {
       const [items] = await pool.execute(`
-        SELECT 
+        SELECT
           si.*,
           ii.name as item_name,
           ii.sku,
@@ -416,17 +359,8 @@ const getSales = async (req, res, next) => {
       `, [sale.id]);
 
       // Parse customer_info and enrich with salesperson name if missing
-      let customerInfo = null;
-      if (sale.customer_info) {
-        try {
-          customerInfo = typeof sale.customer_info === 'object'
-            ? sale.customer_info
-            : JSON.parse(sale.customer_info);
-        } catch (parseError) {
-          customerInfo = null;
-        }
-      }
-      
+      let customerInfo = sale.customer_info ? JSON.parse(sale.customer_info) : null;
+
       // If customerInfo has salesperson with ID but no name, fetch the name from database
       if (customerInfo && customerInfo.salesperson && customerInfo.salesperson.id && !customerInfo.salesperson.name) {
         try {
@@ -441,7 +375,7 @@ const getSales = async (req, res, next) => {
         } catch (error) {
         }
       }
-      
+
       const saleData = {
         ...sale,
         customerInfo: customerInfo,
@@ -460,7 +394,7 @@ const getSales = async (req, res, next) => {
           category: item.category
         }))
       };
-      
+
       return saleData;
     }));
 
@@ -500,42 +434,34 @@ const getSale = async (req, res, next) => {
 
     // Check access permissions
     if (req.user.role !== 'ADMIN') {
-      if (req.user.role === 'CASHIER') {
-        let userBranchName = req.user.branchName;
-        let userBranchId = req.user.branchId;
-        if ((!userBranchName || !userBranchId) && req.user.branchId) {
-          const [branches] = await pool.execute('SELECT id, name FROM branches WHERE id = ?', [req.user.branchId]);
-          if (branches.length) {
-            userBranchName = userBranchName || branches[0].name;
-            userBranchId = userBranchId || branches[0].id;
-          }
-        }
-        const matchScope = (sale.scopeType === 'BRANCH') && (
-          (userBranchName && String(sale.scopeId) === String(userBranchName)) ||
-          (userBranchId && String(sale.scopeId) === String(userBranchId)) ||
-          (userBranchId && !isNaN(Number(sale.scopeId)) && Number(sale.scopeId) === Number(userBranchId))
-        );
-        if (!matchScope) {
-          return res.status(403).json({ success: false, message: 'Access denied' });
-        }
-      } else if (req.user.role === 'WAREHOUSE_KEEPER') {
-        let userWarehouseName = req.user.warehouseName;
-        let userWarehouseId = req.user.warehouseId;
-        if ((!userWarehouseName || !userWarehouseId) && req.user.warehouseId) {
-          const [warehouses] = await pool.execute('SELECT id, name FROM warehouses WHERE id = ?', [req.user.warehouseId]);
-          if (warehouses.length) {
-            userWarehouseName = userWarehouseName || warehouses[0].name;
-            userWarehouseId = userWarehouseId || warehouses[0].id;
-          }
-        }
-        const matchScope = (sale.scopeType === 'WAREHOUSE') && (
-          (userWarehouseName && String(sale.scopeId) === String(userWarehouseName)) ||
-          (userWarehouseId && String(sale.scopeId) === String(userWarehouseId)) ||
-          (userWarehouseId && !isNaN(Number(sale.scopeId)) && Number(sale.scopeId) === Number(userWarehouseId))
-        );
-        if (!matchScope) {
-          return res.status(403).json({ success: false, message: 'Access denied' });
-        }
+      // For cashiers, get branch name if not already available
+      let userBranchName = req.user.branchName;
+      if (req.user.role === 'CASHIER' && !userBranchName && req.user.branchId) {
+        const [branches] = await pool.execute('SELECT name FROM branches WHERE id = ?', [req.user.branchId]);
+        userBranchName = branches[0]?.name || null;
+      }
+
+      if (req.user.role === 'CASHIER' &&
+          (sale.scopeType !== 'BRANCH' || sale.scopeId !== userBranchName)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied'
+        });
+      }
+
+      // For warehouse keepers, get warehouse name if not already available
+      let userWarehouseName = req.user.warehouseName;
+      if (req.user.role === 'WAREHOUSE_KEEPER' && !userWarehouseName && req.user.warehouseId) {
+        const [warehouses] = await pool.execute('SELECT name FROM warehouses WHERE id = ?', [req.user.warehouseId]);
+        userWarehouseName = warehouses[0]?.name || null;
+      }
+
+      if (req.user.role === 'WAREHOUSE_KEEPER' &&
+          (sale.scopeType !== 'WAREHOUSE' || sale.scopeId !== userWarehouseName)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied'
+        });
       }
     }
 
@@ -585,7 +511,7 @@ const getSale = async (req, res, next) => {
 
 const updateSale = async (req, res, next) => {
   let connection;
-  
+
   try {
 
     const errors = validationResult(req);
@@ -599,20 +525,19 @@ const updateSale = async (req, res, next) => {
 
     const { id } = req.params;
     const updateData = req.body;
-    const { 
-      items, 
-      inventoryChanges, 
-      paymentMethod, 
-      paymentAmount, 
-      creditAmount, 
-      total, 
-      subtotal, 
-      tax, 
+    const {
+      items,
+      inventoryChanges,
+      paymentMethod,
+      paymentAmount,
+      creditAmount,
+      total,
+      subtotal,
+      tax,
       discount,
-      notes, 
-      status, 
+      notes,
+      status,
       paymentStatus,
-      saleDate,
       customerInfo,
       customerName,
       customerPhone
@@ -620,13 +545,13 @@ const updateSale = async (req, res, next) => {
 
     // Get connection
     connection = await pool.getConnection();
-    
+
     // Get sale with all details
     const [saleRows] = await connection.execute(`
-      SELECT s.*, 
-        s.customer_name, 
-        s.customer_phone, 
-        s.scope_type, 
+      SELECT s.*,
+        s.customer_name,
+        s.customer_phone,
+        s.scope_type,
         s.scope_id,
         s.payment_method,
         s.payment_amount,
@@ -637,10 +562,10 @@ const updateSale = async (req, res, next) => {
         s.subtotal as sale_subtotal,
         s.tax as sale_tax,
         s.discount as sale_discount
-      FROM sales s WHERE id = ? AND s.deleted_at IS NULL`, 
+      FROM sales s WHERE id = ? AND s.deleted_at IS NULL`,
       [id]
     );
-    
+
     if (saleRows.length === 0) {
       connection.release();
       return res.status(404).json({
@@ -685,17 +610,10 @@ const updateSale = async (req, res, next) => {
       );
 
       // 2. Update sale items if provided
-      let finalSubtotal = Number.isFinite(Number(subtotal)) ? Number(subtotal) : (Number(sale.sale_subtotal) || 0);
-      let finalTotal = Number.isFinite(Number(total)) ? Number(total) : (Number(sale.sale_total) || 0);
-      const finalTax = tax === undefined ? (Number(sale.sale_tax) || 0) : (parseFloat(tax) || 0);
-      const finalDiscount = discount === undefined ? (Number(sale.sale_discount) || 0) : (parseFloat(discount) || 0);
-      let finalLineDiscount = 0;
-      
-      if (items !== undefined && (!Array.isArray(items) || items.length === 0)) {
-        throw Object.assign(new Error('An invoice must contain at least one item'), { statusCode: 400 });
-      }
+      let finalSubtotal = parseFloat(subtotal) || parseFloat(sale.sale_subtotal) || 0;
+      let finalTotal = parseFloat(total) || parseFloat(sale.sale_total) || 0;
 
-      if (Array.isArray(items)) {
+      if (items && Array.isArray(items) && items.length > 0) {
 
         for (const oldItem of oldSaleItems) {
           if (!oldItem.inventory_item_id) continue;
@@ -718,37 +636,29 @@ const updateSale = async (req, res, next) => {
             created_by: req.user.id,
           });
         }
-        
+
         // Delete existing sale_items
         await connection.execute('DELETE FROM sale_items WHERE sale_id = ?', [id]);
-        
+
         // Calculate new subtotal from items
         finalSubtotal = 0;
         for (const item of items) {
-          const inventoryItemId = item.inventoryItemId ?? item.inventory_item_id ?? null;
-          const clinicServiceId = item.clinicServiceId ?? item.clinic_service_id ?? null;
-          const itemSku = item.sku ?? null;
-          const itemName = item.name ?? item.itemName ?? null;
           const itemQuantity = parseFloat(item.quantity) || 0;
           const itemUnitPrice = parseFloat(item.unitPrice) || parseFloat(item.unit_price) || 0;
           const itemDiscount = parseFloat(item.discount) || 0;
-          const itemGross = itemQuantity * itemUnitPrice;
-          const itemTotal = itemGross - itemDiscount;
-          if (itemQuantity <= 0 || itemUnitPrice < 0 || itemDiscount < 0 || itemDiscount > itemGross) {
-            throw Object.assign(new Error('Each invoice item must have a positive quantity and a valid price/discount'), { statusCode: 400 });
-          }
-          
+          const itemTotal = (itemQuantity * itemUnitPrice) - itemDiscount;
+
           const [insRow] = await connection.execute(`
             INSERT INTO sale_items (
-              sale_id, inventory_item_id, clinic_service_id, sku, name, quantity, 
+              sale_id, inventory_item_id, clinic_service_id, sku, name, quantity,
               unit_price, discount, discount_type, total, original_price, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
           `, [
             id,
-            inventoryItemId,
-            clinicServiceId,
-            itemSku,
-            itemName,
+            item.inventoryItemId || item.inventory_item_id,
+            item.clinicServiceId || item.clinic_service_id || null,
+            item.sku,
+            item.name || item.itemName,
             itemQuantity,
             itemUnitPrice,
             itemDiscount,
@@ -758,7 +668,7 @@ const updateSale = async (req, res, next) => {
           ]);
           const newSaleItemId = insRow.insertId;
 
-          const invId = inventoryItemId;
+          const invId = item.inventoryItemId || item.inventory_item_id;
           if (invId && itemQuantity > 0) {
             const [scopeRows] = await connection.execute(
               'SELECT scope_type, scope_id FROM inventory_items WHERE id = ?',
@@ -778,43 +688,42 @@ const updateSale = async (req, res, next) => {
               });
             }
           }
-          
-          finalSubtotal += itemGross;
-          finalLineDiscount += itemDiscount;
+
+          finalSubtotal += itemTotal;
         }
-        
+
         // Calculate final total
-        finalTotal = finalSubtotal + finalTax - finalLineDiscount - finalDiscount;
-        
+        finalTotal = finalSubtotal + (parseFloat(tax) || 0) - (parseFloat(discount) || 0);
+
 
         // ✅ FIX: Delete old stock_reports entries and re-insert correct ones
-        
+
         // Step 1: Delete old SALE entries for this sale
         await connection.execute(
           'DELETE FROM stock_reports WHERE sale_id = ? AND transaction_type = ?',
           [id, 'SALE']
         );
-        
+
         // Step 2: Re-insert correct entries based on updated sale_items
         for (const item of items) {
-          const itemId = item.inventoryItemId ?? item.inventory_item_id ?? null;
+          const itemId = item.inventoryItemId || item.inventory_item_id;
           if (!itemId) continue;
-          
+
           const itemQty = parseFloat(item.quantity) || 0;
           const itemPrice = parseFloat(item.unitPrice) || parseFloat(item.unit_price) || 0;
-          
+
           if (itemQty <= 0) continue;
-          
+
           // Get current stock for tracking
           const [stockRows] = await connection.execute(
             'SELECT current_stock, name, sku, category, scope_type, scope_id FROM inventory_items WHERE id = ?',
             [itemId]
           );
-          
+
           if (stockRows.length === 0) continue;
-          
+
           const invItem = stockRows[0];
-          
+
           // Get scope name
           let scopeName = invItem.scope_id;
           if (invItem.scope_type === 'WAREHOUSE') {
@@ -830,9 +739,9 @@ const updateSale = async (req, res, next) => {
             );
             if (bRows.length > 0) scopeName = bRows[0].name;
           }
-          
+
           const currentStock = parseFloat(invItem.current_stock) || 0;
-          
+
           await connection.execute(`
             INSERT INTO stock_reports (
               inventory_item_id, item_name, item_sku, item_category,
@@ -861,78 +770,39 @@ const updateSale = async (req, res, next) => {
             req.user.role
           ]);
         }
-        
+
       }
 
-      // 3. Calculate payment amounts — recalculate based on payment method and new total
-      const finalPaymentMethod = paymentMethod ?? sale.payment_method;
-      const effectiveTotal = Math.max(0, finalTotal);
-      const hasPaymentAmount = paymentAmount !== undefined && paymentAmount !== null && paymentAmount !== '';
-      const hasCreditAmount = creditAmount !== undefined && creditAmount !== null && creditAmount !== '';
-      let finalPaymentAmount;
-      let finalCreditAmount;
+      // 3. Calculate payment amounts
+      let finalPaymentAmount = parseFloat(paymentAmount);
+      let finalCreditAmount = parseFloat(creditAmount);
 
+      if (isNaN(finalPaymentAmount)) {
+        finalPaymentAmount = parseFloat(sale.payment_amount) || 0;
+      }
+
+      if (isNaN(finalCreditAmount)) {
+        finalCreditAmount = parseFloat(sale.credit_amount) || 0;
+      }
+
+      const finalPaymentMethod = paymentMethod || sale.payment_method;
       if (finalPaymentMethod === 'FULLY_CREDIT') {
         finalPaymentAmount = 0;
-        finalCreditAmount = effectiveTotal;
-      } else if (hasPaymentAmount) {
-        finalPaymentAmount = Number(paymentAmount);
-        finalCreditAmount = hasCreditAmount
-          ? Number(creditAmount)
-          : effectiveTotal - finalPaymentAmount;
-      } else if (hasCreditAmount) {
-        finalCreditAmount = Number(creditAmount);
-        finalPaymentAmount = effectiveTotal - finalCreditAmount;
-      } else {
-        const previousPayment = Number(sale.payment_amount);
-        finalPaymentAmount = Number.isFinite(previousPayment)
-          ? Math.min(Math.max(0, previousPayment), effectiveTotal)
-          : effectiveTotal;
-        finalCreditAmount = effectiveTotal - finalPaymentAmount;
+        finalCreditAmount = finalTotal;
       }
 
-      if (!Number.isFinite(finalPaymentAmount) || !Number.isFinite(finalCreditAmount) ||
-          finalPaymentAmount < 0 || finalCreditAmount < 0 ||
-          Math.abs(finalPaymentAmount + finalCreditAmount - effectiveTotal) > 0.01) {
-        throw Object.assign(
-          new Error('Payment amount and credit amount must be non-negative and equal the invoice total'),
-          { statusCode: 400 }
-        );
-      }
-
-      const specialPaymentTypes = new Set([
-        'OUTSTANDING_SETTLEMENT', 'CREDIT_REFUND_SETTLEMENT', 'BILTY_CHARGE', 'REFUND',
-      ]);
-      const finalPaymentType = specialPaymentTypes.has(String(sale.payment_type || '').toUpperCase())
-        ? sale.payment_type
-        : finalPaymentMethod === 'FULLY_CREDIT'
-          ? 'FULLY_CREDIT'
-          : finalCreditAmount > 0
-            ? 'PARTIAL_PAYMENT'
-            : 'FULL_PAYMENT';
-      const finalStatus = status ?? sale.status;
-      const finalSaleDate = saleDate === undefined ? sale.sale_date : (saleDate || null);
-      const finalNotes = notes === undefined ? sale.notes : notes;
-      const finalCustomerName = customerName === undefined ? sale.customer_name : customerName;
-      const finalCustomerPhone = customerPhone === undefined ? sale.customer_phone : customerPhone;
-      const finalCustomerInfo = customerInfo === undefined
-        ? sale.customer_info
-        : (customerInfo == null ? null : (typeof customerInfo === 'string' ? customerInfo : JSON.stringify(customerInfo)));
-      
 
       const oldBalance = ledgerMigrationDone
         ? (Number.isFinite(openingOldForLedger) ? openingOldForLedger : 0)
         : (parseFloat(sale.old_balance) || 0);
-      const runningBalance = oldBalance + finalTotal - finalPaymentAmount;
+      const runningBalance = oldBalance + finalCreditAmount - finalPaymentAmount;
 
       // 4. Determine payment status
       let finalPaymentStatus = paymentStatus;
       if (!finalPaymentStatus) {
-        finalPaymentStatus = finalCreditAmount > 0
-          ? (finalPaymentAmount > 0 ? 'PARTIAL' : 'PENDING')
-          : 'COMPLETED';
+        finalPaymentStatus = finalCreditAmount > 0 ? 'PENDING' : 'COMPLETED';
       }
-      
+
       const finalCreditStatus = finalCreditAmount > 0 ? 'PENDING' : 'NONE';
 
       // 5. Update the sale (immutable ledger: do not persist running_balance — ledger is truth)
@@ -946,11 +816,8 @@ const updateSale = async (req, res, next) => {
           payment_method = ?,
           payment_amount = ?,
           credit_amount = ?,
-          payment_type = ?,
           payment_status = ?,
           credit_status = ?,
-          status = ?,
-          sale_date = ?,
           notes = ?,
           customer_name = ?,
           customer_phone = ?,
@@ -967,12 +834,9 @@ const updateSale = async (req, res, next) => {
           payment_method = ?,
           payment_amount = ?,
           credit_amount = ?,
-          payment_type = ?,
           running_balance = ?,
           payment_status = ?,
           credit_status = ?,
-          status = ?,
-          sale_date = ?,
           notes = ?,
           customer_name = ?,
           customer_phone = ?,
@@ -985,40 +849,34 @@ const updateSale = async (req, res, next) => {
         ? [
             finalSubtotal,
             finalTotal,
-          finalTax,
-          finalDiscount,
+            parseFloat(tax) || 0,
+            parseFloat(discount) || 0,
             finalPaymentMethod,
             finalPaymentAmount,
             finalCreditAmount,
-            finalPaymentType,
             finalPaymentStatus,
             finalCreditStatus,
-            finalStatus,
-            finalSaleDate,
-            finalNotes,
-            finalCustomerName,
-            finalCustomerPhone,
-            finalCustomerInfo,
+            notes || sale.notes,
+            customerName || sale.customer_name,
+            customerPhone || sale.customer_phone,
+            customerInfo ? JSON.stringify(customerInfo) : sale.customer_info,
             id
           ]
         : [
             finalSubtotal,
             finalTotal,
-          finalTax,
-          finalDiscount,
+            parseFloat(tax) || 0,
+            parseFloat(discount) || 0,
             finalPaymentMethod,
             finalPaymentAmount,
             finalCreditAmount,
-            finalPaymentType,
             runningBalance,
             finalPaymentStatus,
             finalCreditStatus,
-            finalStatus,
-            finalSaleDate,
-            finalNotes,
-            finalCustomerName,
-            finalCustomerPhone,
-            finalCustomerInfo,
+            notes || sale.notes,
+            customerName || sale.customer_name,
+            customerPhone || sale.customer_phone,
+            customerInfo ? JSON.stringify(customerInfo) : sale.customer_info,
             id
           ];
 
@@ -1065,7 +923,7 @@ const updateSale = async (req, res, next) => {
       // 6. Update subsequent transactions
       const customerIdentifier = customerName || sale.customer_name;
       const customerPhoneIdentifier = customerPhone || sale.customer_phone;
-      
+
       if ((customerIdentifier || customerPhoneIdentifier) && !ledgerMigrationDone) {
         const { recalculateCustomerLedger } = require('../../services/ledgerRecalcService');
         await recalculateCustomerLedger({
@@ -1164,19 +1022,19 @@ const updateSale = async (req, res, next) => {
         SELECT s.*, u.username as user_name
         FROM sales s
         LEFT JOIN users u ON s.user_id = u.id
-        WHERE s.id = ?`, 
+        WHERE s.id = ?`,
         [id]
       );
-      
+
       const [updatedItems] = await connection.execute(`
         SELECT si.*, ii.name as item_name, ii.sku
         FROM sale_items si
         LEFT JOIN inventory_items ii ON si.inventory_item_id = ii.id
-        WHERE si.sale_id = ?`, 
+        WHERE si.sale_id = ?`,
         [id]
       );
 
-      
+
       connection.release();
 
       let salePayload = updatedSaleRows[0];
@@ -1197,21 +1055,21 @@ const updateSale = async (req, res, next) => {
           }))
         }
       });
-      
+
     } catch (error) {
       await connection.rollback();
       throw error;
     }
-    
+
   } catch (error) {
-    
+
     if (connection) {
       try {
         connection.release();
       } catch (releaseError) {
       }
     }
-    
+
     res.status(400).json({
       success: false,
       message: error.message || 'Error updating sale',
@@ -1222,7 +1080,7 @@ const updateSale = async (req, res, next) => {
 
 const deleteSale = async (req, res, next) => {
   const connection = await pool.getConnection();
-  
+
   try {
     const { id } = req.params;
 
@@ -1277,26 +1135,8 @@ const deleteSale = async (req, res, next) => {
     const { removeSaleFromLedgers } = require('../../services/saleLedgerSyncService');
     if (saleRow) {
       await removeSaleFromLedgers(connection, parseInt(id, 10), saleRow);
-
-      // H9: keep the cached customers.current_balance consistent with the
-      // immutable ledger now that this sale's entries are gone.
-      try {
-        const balAfterDelete = await CustomerLedgerEntries.getCustomerBalance(connection, {
-          scopeType: saleRow.scope_type,
-          scopeId: saleRow.scope_id,
-          retailerId: saleRow.retailer_id,
-          customerName: saleRow.customer_name,
-          customerPhone: saleRow.customer_phone,
-        });
-        if (saleRow.customer_id) {
-          await connection.execute(
-            'UPDATE customers SET current_balance = ?, updated_at = NOW() WHERE id = ?',
-            [balAfterDelete, saleRow.customer_id]
-          );
-        }
-      } catch (_) { /* non-fatal: ledger remains the source of truth */ }
     }
-    
+
     for (const row of saleItemRows) {
       if (!row.inventory_item_id) continue;
       const qty = parseFloat(row.quantity) || 0;

@@ -37,21 +37,23 @@ const resolveVoucherShiftSession = async ({ user, requestedId, scopeType, scopeI
     return { shiftSessionId: Number(rows[0].id) };
   }
 
-  if (user.role !== 'CASHIER') return { shiftSessionId: null };
+  const userCondition = user.role === 'CASHIER' ? 'ss.user_id = ? AND ' : '';
+  const params = [];
+  if (user.role === 'CASHIER') params.push(user.id);
+  params.push(scopeType, String(scopeId), String(scopeId), String(scopeId));
   const [activeRows] = await pool.execute(
     `SELECT ss.id
      FROM shift_sessions ss
      JOIN shifts sh ON sh.id = ss.shift_id
-     WHERE ss.user_id = ? AND ss.status = 'ACTIVE' AND ss.actual_end_time IS NULL
+     WHERE ${userCondition}ss.status = 'ACTIVE' AND ss.actual_end_time IS NULL
        AND sh.scope_type = ? AND ${shiftScopeMatchSql}
      ORDER BY ss.actual_start_time DESC
      LIMIT 2`,
-    [user.id, scopeType, String(scopeId), String(scopeId), String(scopeId)]
+    params
   );
-  if (activeRows.length !== 1) {
-    return { error: activeRows.length ? 'Select the shift for this cash expense' : 'An active shift is required for a cashier cash expense' };
-  }
-  return { shiftSessionId: Number(activeRows[0].id) };
+  return {
+    shiftSessionId: activeRows.length === 1 ? Number(activeRows[0].id) : null,
+  };
 };
 
 // Get all financial vouchers with filters
@@ -1160,6 +1162,7 @@ module.exports = {
   getFinancialVouchers,
   getFinancialVoucherById,
   createFinancialVoucher,
+  resolveVoucherShiftSession,
   updateFinancialVoucher,
   approveFinancialVoucher,
   rejectFinancialVoucher,

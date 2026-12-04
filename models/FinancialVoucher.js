@@ -40,17 +40,34 @@ class FinancialVoucher {
       shiftSessionId
     } = voucherData;
 
+    const [shiftSessionColumns] = await pool.execute(
+      "SHOW COLUMNS FROM financial_vouchers LIKE 'shift_session_id'"
+    );
+    const columns = [
+      'voucher_no', 'type', 'category', 'expense_category', 'payment_method', 'amount',
+      'description', 'reference', 'scope_type', 'scope_id', 'user_id'
+    ];
+    const values = [
+      voucherNo, type, category, expenseCategory, paymentMethod, amount, description, reference,
+      scopeType, scopeId, userId
+    ];
+    if (shiftSessionColumns.length > 0) {
+      columns.push('shift_session_id');
+      values.push(shiftSessionId || null);
+    }
+    columns.push(
+      'user_name', 'user_role', 'status', 'approved_by', 'approval_notes', 'rejection_reason',
+      'priority', 'due_date', 'attachment_url', 'notes'
+    );
+    values.push(
+      userName, userRole, status, approvedBy, approvalNotes, rejectionReason, priority,
+      dueDate, attachmentUrl, notes
+    );
+
     const result = await pool.execute(
-      `INSERT INTO financial_vouchers (
-        voucher_no, type, category, expense_category, payment_method, amount, description, reference,
-        scope_type, scope_id, user_id, shift_session_id, user_name, user_role, status,
-        approved_by, approval_notes, rejection_reason, priority, due_date, attachment_url, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-      [
-        voucherNo, type, category, expenseCategory, paymentMethod, amount, description, reference,
-        scopeType, scopeId, userId, shiftSessionId || null, userName, userRole, status,
-        approvedBy, approvalNotes, rejectionReason, priority, dueDate, attachmentUrl, notes
-      ]
+      `INSERT INTO financial_vouchers (${columns.join(', ')}, created_at, updated_at)
+       VALUES (${columns.map(() => '?').join(', ')}, NOW(), NOW())`,
+      values
     );
 
     const lastId = result[0].insertId;

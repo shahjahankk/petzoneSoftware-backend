@@ -11,6 +11,7 @@ const {
   currentDateTimeInTz,
 } = require('../utils/reportDate');
 const { roundMoney, cashRefundAmountSql, calculateExpectedCash } = require('../utils/shiftCash');
+const { saleBusinessDateExpression } = require('../utils/saleDateUtils');
 const { ensureSchema: ensureCompanyLedgerSchema } = require('../services/companyLedgerService');
 
 // @desc    Get all shifts
@@ -1008,6 +1009,85 @@ const getShiftSessionsReport = async (req, res, next) => {
     `, params);
 
     if (sessions.length === 0) {
+      if (!status || status === 'all') {
+        const saleWhere = [
+          "s.status = 'COMPLETED'",
+          's.deleted_at IS NULL',
+        ];
+        const saleParams = [];
+        const saleBusinessDate = saleBusinessDateExpression('s');
+
+        if (dateFrom) {
+          saleWhere.push(`${saleBusinessDate} >= ?`);
+          saleParams.push(dateFrom);
+        }
+        if (dateTo) {
+          saleWhere.push(`${saleBusinessDate} <= ?`);
+          saleParams.push(dateTo);
+        }
+        if (effectiveUserId) {
+          saleWhere.push('s.user_id = ?');
+          saleParams.push(effectiveUserId);
+        }
+        if (branchId) {
+          saleWhere.push("s.scope_type = 'BRANCH' AND (s.scope_id = ? OR s.scope_id = (SELECT b.name FROM branches b WHERE b.id = ? LIMIT 1))");
+          saleParams.push(branchId, branchId);
+        }
+        if (warehouseId) {
+          saleWhere.push("s.scope_type = 'WAREHOUSE' AND (s.scope_id = ? OR s.scope_id = (SELECT w.name FROM warehouses w WHERE w.id = ? LIMIT 1))");
+          saleParams.push(warehouseId, warehouseId);
+        }
+
+        const unshiftedSales = await executeQuery(`
+          SELECT
+            COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
+              AND (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT', 'PARTIAL_PAYMENT'))
+              AND (s.payment_method IS NULL OR s.payment_method NOT IN ('CASH_REFUND', 'REFUND'))
+              AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS cash_sales,
+            COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
+              AND s.payment_type = 'OUTSTANDING_SETTLEMENT'
+              AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS cash_settlements,
+            COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
+              AND s.payment_type = 'PARTIAL_PAYMENT'
+              AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS partial_cash,
+            COALESCE(SUM(${cashRefundAmountSql('s')}), 0) AS cash_refunds,
+            COALESCE(SUM(CASE WHEN (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT'))
+              AND (s.payment_method IS NULL OR s.payment_method NOT IN ('CASH_REFUND', 'REFUND'))
+              AND s.invoice_no NOT LIKE 'RET-%' THEN s.total ELSE 0 END), 0) AS total_sales,
+            COUNT(*) AS sales_count
+          FROM sales s
+          WHERE ${saleWhere.join(' AND ')}
+        `, saleParams);
+        const sales = unshiftedSales[0] || {};
+
+        return res.json({
+          success: true,
+          count: 0,
+          data: [],
+          totals: {
+            sessions: 0,
+            initial_cash: null,
+            cash_sales: roundMoney(sales.cash_sales),
+            cash_settlements: roundMoney(sales.cash_settlements),
+            partial_cash: roundMoney(sales.partial_cash),
+            card_sales: 0,
+            mobile_sales: 0,
+            credit_sales: 0,
+            partial_credit: 0,
+            discount: 0,
+            cash_refunds: roundMoney(sales.cash_refunds),
+            cash_in_movements: null,
+            cash_out_movements: null,
+            cash_expenses: null,
+            total_sales: roundMoney(sales.total_sales),
+            sales_count: Number(sales.sales_count) || 0,
+            final_cash: null,
+            expected_cash: null,
+            cash_difference: null,
+          },
+        });
+      }
+
       return res.json({
         success: true,
         count: 0,

@@ -1,4 +1,5 @@
 const Shift = require('../models/Shift');
+const { executeQuery } = require('../config/database');
 
 // Middleware to check if user has assigned shifts (for audit tracking)
 const requireShiftAccess = async (req, res, next) => {
@@ -43,9 +44,23 @@ const requireShiftAccessForSales = async (req, res, next) => {
       return next();
     }
 
-    // For CASHIER users, allow access even without shifts for testing purposes
-    // TODO: Implement proper shift management system
     if (user.role === 'CASHIER') {
+      const activeSessions = await executeQuery(`
+        SELECT shift_id
+        FROM shift_sessions
+        WHERE user_id = ? AND status = 'ACTIVE' AND actual_end_time IS NULL
+        ORDER BY actual_start_time DESC
+        LIMIT 1
+      `, [user.id || user._id]);
+
+      if (activeSessions.length === 0) {
+        return res.status(403).json({
+          success: false,
+          message: 'Open a shift before recording a sale.'
+        });
+      }
+
+      if (req.body) req.body.shiftId = activeSessions[0].shift_id;
       return next();
     }
 

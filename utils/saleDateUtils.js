@@ -44,7 +44,12 @@ function resolveSaleTimestamps(saleDate) {
   return { saleDateSql: dateOnly, createdAt: noon, updatedAt: noon };
 }
 
+function saleBusinessDateExpression(alias = 's') {
+  return `COALESCE(${alias}.sale_date, DATE(${alias}.created_at))`;
+}
+
 module.exports = {
   resolveSaleTimestamps,
   formatNowForMysql,
+  saleBusinessDateExpression,
 };

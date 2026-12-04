@@ -3,7 +3,7 @@
 const { validationResult } = require('express-validator');
 const Sale = require('../../models/Sale');
 const { pool } = require('../../config/database');
-const { REPORT_TIMEZONE } = require('../../utils/reportDate');
+const { saleBusinessDateExpression } = require('../../utils/saleDateUtils');
 const CustomerLedgerEntries = require('../../services/customerLedgerEntriesService');
 const { isLedgerMigrationComplete } = require('../../services/ledgerMigrationMeta');
 const {
@@ -194,7 +194,7 @@ const getSales = async (req, res, next) => {
       // If neither scopeType nor scopeId is provided, show all sales (no scope filtering)
     }
 
-    const saleBusinessDate = `COALESCE(s.sale_date, DATE(CONVERT_TZ(s.created_at, '+00:00', '${REPORT_TIMEZONE}')))`;
+    const saleBusinessDate = saleBusinessDateExpression('s');
     if (startDate) {
       whereConditions.push(`${saleBusinessDate} >= ?`);
       params.push(startDate);

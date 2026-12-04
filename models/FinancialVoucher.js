@@ -78,7 +78,7 @@ class FinancialVoucher {
   static async findById(id) {
     try {
       const [rows] = await pool.execute(
-        'SELECT * FROM financial_vouchers WHERE id = ?',
+        'SELECT * FROM financial_vouchers WHERE id = ? AND deleted_at IS NULL',
         [id]
       );
 
@@ -92,7 +92,7 @@ class FinancialVoucher {
   // Static method to find vouchers with filters
   static async find(filters = {}) {
     try {
-      let query = 'SELECT * FROM financial_vouchers WHERE 1=1';
+      let query = 'SELECT * FROM financial_vouchers WHERE deleted_at IS NULL';
       const params = [];
 
       if (filters.type) {
@@ -146,7 +146,7 @@ class FinancialVoucher {
         params.push(searchPattern, searchPattern, searchPattern, searchPattern);
       }
 
-      query += ' ORDER BY created_at DESC';
+      query += ' ORDER BY created_at DESC, id DESC';
 
       if (filters.limit) {
         query += ' LIMIT ?';

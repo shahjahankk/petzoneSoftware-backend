@@ -52,8 +52,86 @@ test('cash report includes OLTP sales when there are no shift sessions', async (
   assert.equal(response.body.totals.cash_refunds, -50);
   assert.equal(response.body.totals.initial_cash, null);
   assert.equal(response.body.totals.expected_cash, null);
-  assert.match(queries[1].sql, /COALESCE\(s\.sale_date, DATE\(s\.created_at\)\) >= \?/);
+  assert.match(queries[1].sql, /DATE\(COALESCE\(s\.sale_date, s\.created_at\)\) >= \?/);
   assert.deepEqual(queries[1].params, ['2026-12-03', '2026-12-03', 12]);
+});
+
+test('cash report supports sessions when financial vouchers lack the session column', async () => {
+  const queries = [];
+  const originalPoolExecute = database.pool.execute;
+  database.pool.execute = async () => [[]];
+  executeQueryImpl = async (sql) => {
+    queries.push(sql);
+    if (sql.includes('ORDER BY ss.actual_start_time')) {
+      return [{
+        id: 9,
+        shift_id: 4,
+        user_id: 12,
+        status: 'ENDED',
+        actual_start_time: '2026-12-03 08:00:00',
+        actual_end_time: '2026-12-03 16:00:00',
+        initial_cash: 100,
+        final_cash: 150,
+      }];
+    }
+    if (sql.includes('AS bill_count')) {
+      return [{
+        session_id: 9,
+        bill_count: 1,
+        total_sales: 50,
+        cash_sales: 50,
+        cash_settlements: 0,
+        partial_cash: 0,
+        partial_credit: 0,
+        discount: 0,
+        cash_refunds: 0,
+        card_sales: 0,
+        mobile_sales: 0,
+        credit_sales: 0,
+      }];
+    }
+    if (sql.includes('AS unassigned_cash_sales')) return [{ unassigned_cash_sales: 20 }];
+    if (sql.includes("SHOW COLUMNS FROM financial_vouchers")) return [];
+    if (sql.includes('AS cash_expenses')) return [{ session_id: 9, cash_expenses: 0 }];
+    if (sql.includes('AS cash_in_movements')) {
+      return [{ session_id: 9, cash_in_movements: 0, cash_out_movements: 0 }];
+    }
+    if (sql.includes('AS cash_supplier_payments')) {
+      return [{ session_id: 9, cash_supplier_payments: 0 }];
+    }
+    throw new Error('Unexpected query');
+  };
+
+  const response = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+
+  try {
+    await getShiftSessionsReport({
+      query: { dateFrom: '2026-12-03', dateTo: '2026-12-03' },
+      user: { id: 1, role: 'ADMIN' },
+    }, response, (error) => {
+      throw error;
+    });
+  } finally {
+    database.pool.execute = originalPoolExecute;
+  }
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.totals.cash_sales, 50);
+  assert.equal(response.body.totals.unassigned_cash_sales, 20);
+  assert.match(queries.find((sql) => sql.includes('AS unassigned_cash_sales')), /NOT EXISTS/);
+  assert.match(queries.find((sql) => sql.includes('AS cash_expenses')), /fv\.user_id = ss\.user_id/);
+  assert.doesNotMatch(queries.find((sql) => sql.includes('AS cash_expenses')), /fv\.shift_session_id/);
+  assert.match(queries.find((sql) => sql.includes('AS cash_supplier_payments')), /COLLATE utf8mb4_general_ci/);
 });
 
 test('cashier sales require an active shift session', async () => {

@@ -1178,6 +1178,80 @@ const getShiftSessionsReport = async (req, res, next) => {
       GROUP BY ss.id
     `, ids);
 
+    const unassignedSaleWhere = [
+      "s.status = 'COMPLETED'",
+      's.deleted_at IS NULL',
+    ];
+    const unassignedSaleParams = [];
+    if (dateFrom) {
+      unassignedSaleWhere.push(`${saleBusinessDateExpression('s')} >= ?`);
+      unassignedSaleParams.push(dateFrom);
+    }
+    if (dateTo) {
+      unassignedSaleWhere.push(`${saleBusinessDateExpression('s')} <= ?`);
+      unassignedSaleParams.push(dateTo);
+    }
+    if (effectiveUserId) {
+      unassignedSaleWhere.push('s.user_id = ?');
+      unassignedSaleParams.push(effectiveUserId);
+    }
+    if (branchId) {
+      unassignedSaleWhere.push("s.scope_type = 'BRANCH' AND (s.scope_id = ? OR s.scope_id = (SELECT b.name FROM branches b WHERE b.id = ? LIMIT 1))");
+      unassignedSaleParams.push(branchId, branchId);
+    }
+    if (warehouseId) {
+      unassignedSaleWhere.push("s.scope_type = 'WAREHOUSE' AND (s.scope_id = ? OR s.scope_id = (SELECT w.name FROM warehouses w WHERE w.id = ? LIMIT 1))");
+      unassignedSaleParams.push(warehouseId, warehouseId);
+    }
+    const unassignedSalesRows = await executeQuery(`
+      SELECT COALESCE(SUM(CASE WHEN s.payment_method = 'CASH'
+        AND (s.payment_type IS NULL OR s.payment_type NOT IN ('REFUND', 'CASH_REFUND', 'CREDIT_REFUND_SETTLEMENT', 'OUTSTANDING_SETTLEMENT', 'PARTIAL_PAYMENT'))
+        AND s.invoice_no NOT LIKE 'RET-%' THEN s.payment_amount ELSE 0 END), 0) AS unassigned_cash_sales
+      FROM sales s
+      WHERE ${unassignedSaleWhere.join(' AND ')}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM shift_sessions unassigned_ss
+          JOIN shifts unassigned_sh ON unassigned_sh.id = unassigned_ss.shift_id
+          WHERE s.user_id = unassigned_ss.user_id
+            AND s.scope_type = unassigned_sh.scope_type
+            AND (
+              s.scope_id = unassigned_sh.scope_id
+              OR s.scope_id = COALESCE(
+                CASE unassigned_sh.scope_type
+                  WHEN 'BRANCH' THEN (SELECT b.name FROM branches b WHERE b.id = unassigned_sh.scope_id LIMIT 1)
+                  WHEN 'WAREHOUSE' THEN (SELECT w.name FROM warehouses w WHERE w.id = unassigned_sh.scope_id LIMIT 1)
+                  ELSE NULL
+                END, ''
+              )
+            )
+            AND ${dateTimeColumnInTz('s.created_at')} >= ${dateTimeColumnInTz('unassigned_ss.actual_start_time')}
+            AND ${dateTimeColumnInTz('s.created_at')} <= COALESCE(
+              ${dateTimeColumnInTz('unassigned_ss.actual_end_time')},
+              ${currentDateTimeInTz()}
+            )
+        )
+    `, unassignedSaleParams);
+    const unassignedCashSales = roundMoney(unassignedSalesRows[0]?.unassigned_cash_sales);
+
+    const voucherSessionColumns = await executeQuery(
+      "SHOW COLUMNS FROM financial_vouchers LIKE 'shift_session_id'"
+    );
+    const legacyVoucherSessionMatch = `
+      fv.user_id = ss.user_id
+      AND ${dateTimeColumnInTz('fv.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
+      AND ${dateTimeColumnInTz('fv.created_at')} <= COALESCE(
+        ${dateTimeColumnInTz('ss.actual_end_time')},
+        ${currentDateTimeInTz()}
+      )
+    `;
+    const voucherSessionMatch = voucherSessionColumns.length > 0
+      ? `(
+          fv.shift_session_id = ss.id
+          OR (fv.shift_session_id IS NULL AND ${legacyVoucherSessionMatch})
+        )`
+      : `(${legacyVoucherSessionMatch})`;
+
     const expenseRows = await executeQuery(`
       SELECT ss.id AS session_id,
         COALESCE(SUM(fv.amount), 0) AS cash_expenses
@@ -1199,18 +1273,7 @@ const getShiftSessionsReport = async (req, res, next) => {
        AND fv.payment_method = 'CASH'
        AND fv.status = 'APPROVED'
        AND fv.deleted_at IS NULL
-       AND (
-         fv.shift_session_id = ss.id
-         OR (
-           fv.shift_session_id IS NULL
-           AND fv.user_id = ss.user_id
-           AND ${dateTimeColumnInTz('fv.created_at')} >= ${dateTimeColumnInTz('ss.actual_start_time')}
-           AND ${dateTimeColumnInTz('fv.created_at')} <= COALESCE(
-             ${dateTimeColumnInTz('ss.actual_end_time')},
-             ${currentDateTimeInTz()}
-           )
-         )
-       )
+       AND ${voucherSessionMatch}
       WHERE ss.id IN (${placeholders})
       GROUP BY ss.id
     `, ids);
@@ -1273,16 +1336,16 @@ const getShiftSessionsReport = async (req, res, next) => {
        AND (
          cle.scope_type IS NULL
          OR (
-           cle.scope_type = sh.scope_type
+           cle.scope_type COLLATE utf8mb4_general_ci = sh.scope_type COLLATE utf8mb4_general_ci
            AND (
-             cle.scope_id = sh.scope_id
-             OR cle.scope_id = COALESCE(
+             cle.scope_id COLLATE utf8mb4_general_ci = sh.scope_id COLLATE utf8mb4_general_ci
+             OR cle.scope_id COLLATE utf8mb4_general_ci = COALESCE(
                CASE sh.scope_type
                  WHEN 'BRANCH' THEN (SELECT b.name FROM branches b WHERE b.id = sh.scope_id LIMIT 1)
                  WHEN 'WAREHOUSE' THEN (SELECT w.name FROM warehouses w WHERE w.id = sh.scope_id LIMIT 1)
                  ELSE NULL
                END, ''
-             )
+             ) COLLATE utf8mb4_general_ci
            )
          )
        )
@@ -1404,6 +1467,7 @@ const getShiftSessionsReport = async (req, res, next) => {
       expected_cash: 0,
       cash_difference: 0,
     });
+    totals.unassigned_cash_sales = unassignedCashSales;
 
     res.json({
       success: true,

@@ -2,9 +2,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { saleBusinessDateExpression } = require('../utils/saleDateUtils');
 
-test('sales business date uses the stored Pakistan-local date when sale_date is absent', () => {
+test('sales business date compares DATETIME fields at calendar-day precision', () => {
   assert.equal(
     saleBusinessDateExpression(),
-    'COALESCE(s.sale_date, DATE(s.created_at))'
+    'DATE(COALESCE(s.sale_date, s.created_at))'
   );
 });

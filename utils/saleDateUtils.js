@@ -45,7 +45,7 @@ function resolveSaleTimestamps(saleDate) {
 }
 
 function saleBusinessDateExpression(alias = 's') {
-  return `COALESCE(${alias}.sale_date, DATE(${alias}.created_at))`;
+  return `DATE(COALESCE(${alias}.sale_date, ${alias}.created_at))`;
 }
 
 module.exports = {

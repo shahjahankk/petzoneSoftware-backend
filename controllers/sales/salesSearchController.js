@@ -145,20 +145,40 @@ const searchSales = async (req, res, next) => {
 
     // Apply role-based filtering
     if (req.user.role === 'CASHIER') {
-      // Get branch name if not already available
+      // Sales may store their branch scope as either a branch name or ID.
       let userBranchName = req.user.branchName;
-      if (!userBranchName && req.user.branchId) {
-        const [branches] = await pool.execute('SELECT name FROM branches WHERE id = ?', [req.user.branchId]);
-        userBranchName = branches[0]?.name || null;
+      let userBranchId = req.user.branch_id || req.user.branchId;
+      if ((!userBranchName || !userBranchId) && userBranchId) {
+        const [branches] = await pool.execute('SELECT id, name FROM branches WHERE id = ?', [userBranchId]);
+        userBranchName = userBranchName || branches[0]?.name || null;
+        userBranchId = branches[0]?.id || userBranchId;
       }
       
-      if (userBranchName) {
-        // Handle both string and number comparisons for scope_id
-        whereConditions.push('s.scope_type = ? AND (s.scope_id = ? OR s.scope_id = ?)');
-        params.push('BRANCH', userBranchName, String(userBranchName));
+      if (userBranchName && userBranchId) {
+        whereConditions.push(`(
+          s.scope_type = 'BRANCH' AND (
+            CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(? AS CHAR) COLLATE utf8mb4_bin OR
+            CAST(s.scope_id AS UNSIGNED) = ? OR
+            CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(? AS CHAR) COLLATE utf8mb4_bin
+          )
+        )`);
+        params.push(userBranchName, userBranchId, String(userBranchId));
+      } else if (userBranchName) {
+        whereConditions.push(`(
+          s.scope_type = 'BRANCH' AND
+          CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(? AS CHAR) COLLATE utf8mb4_bin
+        )`);
+        params.push(userBranchName);
+      } else if (userBranchId) {
+        whereConditions.push(`(
+          s.scope_type = 'BRANCH' AND (
+            CAST(s.scope_id AS UNSIGNED) = ? OR
+            CAST(s.scope_id AS CHAR) COLLATE utf8mb4_bin = CAST(? AS CHAR) COLLATE utf8mb4_bin
+          )
+        )`);
+        params.push(userBranchId, String(userBranchId));
       } else {
-        whereConditions.push('s.scope_type = ?');
-        params.push('BRANCH');
+        whereConditions.push('1 = 0');
       }
     } else if (req.user.role === 'WAREHOUSE_KEEPER') {
       // Get warehouse name if not already available
@@ -222,9 +242,9 @@ const searchSales = async (req, res, next) => {
       FROM sales s
       LEFT JOIN users u ON s.user_id = u.id
       ${whereClause}
-      ORDER BY s.created_at DESC
+      ORDER BY CASE WHEN s.invoice_no = ? OR s.id = ? THEN 0 ELSE 1 END, s.created_at DESC
       LIMIT 10
-    `, params);
+    `, [...params, invoiceNumber || String(saleId || ''), invoiceNumber || String(saleId || '')]);
     
 
     // Get sales items for each sale

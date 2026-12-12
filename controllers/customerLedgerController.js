@@ -692,9 +692,7 @@ const getAllCustomersWithSummaries = async (req, res) => {
       ? `(
           SELECT COALESCE(SUM(e.debit - e.credit), 0)
           FROM customer_ledger_entries e
-          WHERE e.scope_type = s.scope_type
-            AND e.scope_id = s.scope_id
-            AND LOWER(TRIM(IFNULL(e.customer_name,''))) = LOWER(TRIM(IFNULL(s.customer_name,'')))
+          WHERE LOWER(TRIM(IFNULL(e.customer_name,''))) = LOWER(TRIM(IFNULL(s.customer_name,'')))
             AND TRIM(IFNULL(e.customer_phone,'')) <=> TRIM(IFNULL(s.customer_phone,''))
         )`
       : `(

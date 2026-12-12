@@ -54,8 +54,8 @@ function debitCreditForSaleRow(row) {
   return { refType: 'SALE', debit: debitAmt, credit: payment };
 }
 
-async function ledgerRowCountForParty(conn, party, scopeType, scopeName) {
-  const p = buildPartyClause(party.retailerId, party.customerPhone, party.customerName);
+async function ledgerRowCountForParty(conn, party, scopeType, scopeName, customerId = null) {
+  const p = buildPartyClause(party.retailerId, party.customerPhone, party.customerName, customerId);
   const [r] = await conn.execute(
     `SELECT COUNT(*) AS c FROM customer_ledger_entries
      WHERE scope_type = ? AND scope_id = ? AND (${p.sql})`,
@@ -66,12 +66,19 @@ async function ledgerRowCountForParty(conn, party, scopeType, scopeName) {
 
 /**
  * Party filter matches typical sales customer resolution (warehouse retailer vs walk-in).
+ * Prefers stable ids (customer_id / retailer_id); falls back to name+phone for legacy rows.
  */
-function buildPartyClause(retailerId, customerPhone, customerName) {
+function buildPartyClause(retailerId, customerPhone, customerName, customerId = null) {
   if (retailerId != null && retailerId !== '') {
     return {
       sql: 'retailer_id = ?',
       params: [parseInt(retailerId, 10)],
+    };
+  }
+  if (customerId != null && customerId !== '') {
+    return {
+      sql: 'customer_id = ?',
+      params: [parseInt(customerId, 10)],
     };
   }
   return {
@@ -84,8 +91,8 @@ function buildPartyClause(retailerId, customerPhone, customerName) {
  * Authoritative AR balance for a party in a scope: SUM(debit − credit) on customer_ledger_entries only.
  * Call sites must not substitute sales.running_balance when ledger_migration_completed = 1.
  */
-async function getCustomerBalance(conn, { scopeType, scopeId, retailerId, customerName, customerPhone }) {
-  const party = buildPartyClause(retailerId, customerPhone, customerName);
+async function getCustomerBalance(conn, { scopeType, scopeId, retailerId, customerName, customerPhone, customerId = null }) {
+  const party = buildPartyClause(retailerId, customerPhone, customerName, customerId);
   const [rows] = await conn.execute(
     `SELECT COALESCE(SUM(debit - credit), 0) AS bal
      FROM customer_ledger_entries
@@ -129,13 +136,13 @@ async function getScopePartyBalanceForRetailer(conn, { scopeType, scopeId, retai
  */
 async function getCustomerBalanceAsOf(
   conn,
-  { scopeType, scopeId, retailerId, customerName, customerPhone },
+  { scopeType, scopeId, retailerId, customerName, customerPhone, customerId = null },
   beforeExclusive
 ) {
   if (process.env.DISABLE_BALANCE_AS_OF === 'true') {
     throw new Error('getCustomerBalanceAsOf is disabled for POS safety');
   }
-  const party = buildPartyClause(retailerId, customerPhone, customerName);
+  const party = buildPartyClause(retailerId, customerPhone, customerName, customerId);
   const params = [scopeType, String(scopeId), ...party.params];
   let sql = `SELECT COALESCE(SUM(debit - credit), 0) AS bal
      FROM customer_ledger_entries

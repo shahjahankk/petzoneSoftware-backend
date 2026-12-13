@@ -83,11 +83,8 @@ async function removeSaleFromLedgers(connection, saleId, saleRow = null) {
   }
   if (!row) return;
 
-  const migrated = await isLedgerMigrationComplete(connection);
-  if (migrated) {
-    await connection.execute('DELETE FROM customer_ledger_entries WHERE ref_id = ?', [saleId]);
-    await connection.execute('DELETE FROM invoice_snapshots WHERE sale_id = ?', [saleId]);
-  }
+  await connection.execute('DELETE FROM customer_ledger_entries WHERE ref_id = ?', [saleId]);
+  await connection.execute('DELETE FROM invoice_snapshots WHERE sale_id = ?', [saleId]);
 
   await LedgerService.removeEntriesForSaleReference(connection, saleId);
 }

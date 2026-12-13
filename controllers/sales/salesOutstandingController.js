@@ -6,6 +6,7 @@ const { getPosCustomerBalance } = require('../../services/posCustomerBalanceServ
 const { isLedgerMigrationComplete } = require('../../services/ledgerMigrationMeta');
 const { mergeSaleRowWithSnapshotBalances } = require('../../utils/invoiceSnapshotBalances');
 const { resolveActingScope } = require('../../utils/resolveActingScope');
+const { resolveScopeFromParty } = require('../../utils/resolveScopeFromParty');
 
 const searchOutstandingPayments = async (req, res) => {
   try {
@@ -219,7 +220,23 @@ if (!customerName || !phone || !paymentMethod) {
 const actingScope = await resolveActingScope(req);
 let scopeType = actingScope.scopeType;
 let scopeName = actingScope.scopeName;   // exact string stored in sales.scope_id
-const havingScope = Boolean(scopeType && scopeName);
+let havingScope = Boolean(scopeType && scopeName);
+let derivedScopeId = null;
+
+// Admin without a selected scope: derive the scope from the customer
+// (the customer's own branch/warehouse scope).
+if (!havingScope && customerName && phone) {
+  const partyScope = await resolveScopeFromParty(pool, { customerName, customerPhone: phone });
+  if (partyScope) {
+    scopeType = partyScope.scopeType;
+    derivedScopeId = partyScope.scopeId;
+    const nameRows = scopeType === 'BRANCH'
+      ? await pool.execute('SELECT name FROM branches WHERE id = ? LIMIT 1', [partyScope.scopeId])
+      : await pool.execute('SELECT name FROM warehouses WHERE id = ? LIMIT 1', [partyScope.scopeId]);
+    scopeName = nameRows[0] && nameRows[0][0] ? nameRows[0][0].name : null;
+    havingScope = Boolean(scopeType && scopeName);
+  }
+}
 
 if (req.user.role !== 'ADMIN' && (!scopeType || !scopeName)) {
   return res.status(400).json({
@@ -241,9 +258,7 @@ const connection = await pool.getConnection();
 try {
   await connection.beginTransaction();
 
-  const numericScopeIdForInvoice = req.user.role === 'CASHIER'
-    ? req.user.branchId
-    : req.user.warehouseId;
+  const numericScopeIdForInvoice = (req.user.role === 'CASHIER' ? req.user.branchId : req.user.warehouseId) || derivedScopeId || null;
 
   const settlementResult = await applyOutstandingSettlement(connection, {
     scopeType,

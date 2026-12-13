@@ -5,6 +5,8 @@ const CustomerLedgerEntries = require('../services/customerLedgerEntriesService'
 const { isLedgerMigrationComplete } = require('../services/ledgerMigrationMeta');
 const { getPosCustomerBalance } = require('../services/posCustomerBalanceService');
 const { recalculateCustomerLedger } = require('../services/ledgerRecalcService');
+const { removeSaleFromLedgers } = require('../services/saleLedgerSyncService');
+const { resolveScopeFromParty } = require('../utils/resolveScopeFromParty');
 const {
   mergeSaleRowWithSnapshotBalances,
   mergeSaleRowsWithSnapshotBalances,
@@ -55,7 +57,7 @@ async function getCurrentRunningBalance(connection, { retailerId, customerName, 
 const createSettlement = async (req, res, next) => {
   const connection = await pool.getConnection();
   try {
-    const {
+    let {
       customerName,
       customerPhone,
       retailerId = null,
@@ -68,6 +70,17 @@ const createSettlement = async (req, res, next) => {
       scopeId: bodyScopeId,
     } = req.body;
 
+    if (customerId != null && customerId !== '' && !customerName && !customerPhone) {
+      const [custRows] = await connection.execute(
+        'SELECT customer_name, customer_phone FROM customers WHERE id = ? LIMIT 1',
+        [customerId]
+      );
+      if (custRows.length) {
+        customerName = custRows[0].customer_name || '';
+        customerPhone = custRows[0].customer_phone || '';
+      }
+    }
+
     const amount = parseFloat(paymentAmount);
     if (!amount || amount <= 0) return res.status(400).json({ success: false, message: 'Payment amount must be > 0' });
     if (!ALLOWED_METHODS.includes(paymentMethod)) return res.status(400).json({ success: false, message: 'Invalid payment method' });
@@ -75,7 +88,17 @@ const createSettlement = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Customer is required' });
     }
 
-    const roleScope = applyRoleScope(req.user, bodyScopeType, bodyScopeId);
+    let roleScope = applyRoleScope(req.user, bodyScopeType, bodyScopeId);
+    if (req.user.role === 'ADMIN') {
+      // Admin settling any customer/retailer: derive the scope from that
+      // customer/retailer so the settlement is recorded under its own scope.
+      const partyScope = await resolveScopeFromParty(connection, { customerId, customerName, customerPhone, retailerId });
+      if (partyScope) roleScope = partyScope;
+    }
+    if (!roleScope.scopeType || !roleScope.scopeId) {
+      const partyScope = await resolveScopeFromParty(connection, { customerId, customerName, customerPhone, retailerId });
+      if (partyScope) roleScope = partyScope;
+    }
     if (!roleScope.scopeType || !roleScope.scopeId) {
       return res.status(400).json({ success: false, message: 'Scope is required' });
     }
@@ -152,6 +175,7 @@ const createSettlement = async (req, res, next) => {
         scopeType: row0.scope_type,
         scopeId: row0.scope_id,
         retailerId: row0.retailer_id,
+        customerId: row0.customer_id ?? null,
         customerName: row0.customer_name,
         customerPhone: row0.customer_phone,
       });
@@ -301,6 +325,7 @@ const updateSettlement = async (req, res, next) => {
           scopeType: updRows[0].scope_type,
           scopeId: updRows[0].scope_id,
           retailerId: updRows[0].retailer_id,
+          customerId: updRows[0].customer_id ?? null,
           customerName: updRows[0].customer_name,
           customerPhone: updRows[0].customer_phone,
         });
@@ -371,6 +396,9 @@ const deleteSettlement = async (req, res, next) => {
     );
     if (!rows.length) return res.status(404).json({ success: false, message: 'Settlement not found' });
     const row = rows[0];
+    // Remove the settlement's ledger postings (customer_ledger_entries,
+    // invoice_snapshots, GL) so POS terminal and other amount views are correct.
+    await removeSaleFromLedgers(connection, id, row);
     await trashService.softDelete('sale', id, req.user.id);
     if (!(await isLedgerMigrationComplete(connection))) {
       await recalculateCustomerLedger({

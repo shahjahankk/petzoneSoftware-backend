@@ -324,18 +324,30 @@ const updateCustomer = async (req, res, next) => {
 
     const updatedCustomer = await customer.update(updateData);
 
-    // ── 5. Cascade: update customer_name / customer_phone in sales records ───
-    const cascadeFields = [];
-    const cascadeValues = [];
-    if (req.body.name  !== undefined) { cascadeFields.push('customer_name = ?');  cascadeValues.push(req.body.name); }
-    if (req.body.phone !== undefined) { cascadeFields.push('customer_phone = ?'); cascadeValues.push(req.body.phone?.trim()); }
-    if (cascadeFields.length > 0) {
-      cascadeValues.push(customer.id);
-      await pool.execute(
-        `UPDATE sales SET ${cascadeFields.join(', ')} WHERE customer_id = ?`,
-        cascadeValues
-      );
-    }
+    // ── 5. Cascade: sync customer_name / customer_phone in sales records
+    //    and ledger entries to the customer's current name/phone. ───────
+    const cascadeOldPhone = customer.phone || null;
+    const cascadeNewName = req.body.name !== undefined ? req.body.name : customer.name;
+    const cascadeNewPhone = req.body.phone !== undefined ? req.body.phone?.trim() : customer.phone;
+    await pool.execute(
+      `UPDATE sales
+       SET customer_name = ?, customer_phone = ?
+       WHERE customer_id = ? OR (customer_id IS NULL AND customer_phone = ?)`,
+      [cascadeNewName, cascadeNewPhone, customer.id, cascadeOldPhone]
+    );
+    await pool.execute(
+      `UPDATE customer_ledger_entries
+       SET customer_name = ?, customer_phone = ?
+       WHERE customer_id = ? OR (customer_id IS NULL AND customer_phone = ?)`,
+      [cascadeNewName, cascadeNewPhone, customer.id, cascadeOldPhone]
+    );
+    await pool.execute(
+      `UPDATE sales
+       SET customer_info = JSON_SET(customer_info, '$.name', ?)
+       WHERE (customer_id = ? OR (customer_id IS NULL AND customer_phone = ?))
+         AND customer_info IS NOT NULL`,
+      [cascadeNewName, customer.id, cascadeOldPhone]
+    );
 
     res.json({
       success: true,

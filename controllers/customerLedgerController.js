@@ -2265,85 +2265,80 @@ const updateCustomerLedgerInfo = async (req, res) => {
       });
     }
 
-    // Build update fields for sales table
-    const salesFields = [];
-    const salesValues = [];
-    if (name) {
-      salesFields.push('customer_name = ?');
-      salesValues.push(name);
+    // 1. Resolve the customer (or retailer) record by id.
+    let recordType = 'customer';
+    let record = null;
+    const [custRows] = await pool.execute('SELECT * FROM customers WHERE id = ?', [customerId]);
+    if (custRows.length > 0) {
+      record = custRows[0];
+    } else {
+      const [retRows] = await pool.execute('SELECT * FROM retailers WHERE id = ?', [customerId]);
+      if (retRows.length > 0) {
+        record = retRows[0];
+        recordType = 'retailer';
+      }
     }
-    if (phone) {
-      salesFields.push('customer_phone = ?');
-      salesValues.push(phone);
+    if (!record) {
+      return res.status(404).json({
+        success: false,
+        message: 'Customer not found'
+      });
     }
 
-    // 1. Find what type this customer is (branch customer or warehouse retailer)
-    //    by looking at existing sales records
-    const [existingSales] = await pool.execute(
-      `SELECT DISTINCT customer_id, retailer_id, scope_type
-       FROM sales
-       WHERE deleted_at IS NULL
-       AND (customer_name = ? OR customer_phone = ?)
-       LIMIT 1`,
-      [customerId, customerId]
+    // 2. Capture the old phone (used to find dependent rows that are not id-linked)
+    const oldPhone = record.phone || null;
+
+    // 3. Update the record table if name/phone provided
+    const fields = [];
+    const values = [];
+    if (name) { fields.push('name = ?'); values.push(name); }
+    if (phone) { fields.push('phone = ?'); values.push(phone); }
+    if (fields.length > 0) {
+      values.push(customerId);
+      await pool.execute(
+        `UPDATE ${recordType === 'customer' ? 'customers' : 'retailers'} SET ${fields.join(', ')}, updated_at = NOW() WHERE id = ?`,
+        values
+      );
+    }
+
+    // 4. Re-fetch the record to get the new name/phone
+    const table = recordType === 'customer' ? 'customers' : 'retailers';
+    const [afterRows] = await pool.execute(`SELECT * FROM ${table} WHERE id = ?`, [customerId]);
+    const updated = afterRows[0] || record;
+    const newName = updated.name || null;
+    const newPhone = updated.phone || null;
+
+    // 5. Cascade update dependent rows (sales + customer_ledger_entries)
+    //    Match by customer_id = customerId, or (when customer_id IS NULL) by oldPhone.
+    //    Set customer_name/phone to the new values.
+    const salesResult = await pool.execute(
+      `UPDATE sales
+       SET customer_name = ?, customer_phone = ?
+       WHERE customer_id = ? OR (customer_id IS NULL AND customer_phone = ?)`,
+      [newName, newPhone, customerId, oldPhone]
     );
-
-    let updatedCustomerRecord = null;
-    let updatedRetailerRecord = null;
-
-    if (existingSales.length > 0) {
-      const { customer_id, retailer_id, scope_type } = existingSales[0];
-
-      // 2a. If this is a branch customer, update the customers table
-      if (customer_id) {
-        const customerUpdateFields = [];
-        const customerUpdateValues = [];
-        if (name) { customerUpdateFields.push('name = ?'); customerUpdateValues.push(name); }
-        if (phone) { customerUpdateFields.push('phone = ?'); customerUpdateValues.push(phone); }
-        if (customerUpdateFields.length > 0) {
-          customerUpdateValues.push(customer_id);
-          await pool.execute(
-            `UPDATE customers SET ${customerUpdateFields.join(', ')}, updated_at = NOW() WHERE id = ?`,
-            customerUpdateValues
-          );
-          const [rows] = await pool.execute('SELECT * FROM customers WHERE id = ?', [customer_id]);
-          updatedCustomerRecord = rows[0] || null;
-        }
-      }
-
-      // 2b. If this is a warehouse retailer, update the retailers table
-      if (retailer_id) {
-        const retailerUpdateFields = [];
-        const retailerUpdateValues = [];
-        if (name) { retailerUpdateFields.push('name = ?'); retailerUpdateValues.push(name); }
-        if (phone) { retailerUpdateFields.push('phone = ?'); retailerUpdateValues.push(phone); }
-        if (retailerUpdateFields.length > 0) {
-          retailerUpdateValues.push(retailer_id);
-          await pool.execute(
-            `UPDATE retailers SET ${retailerUpdateFields.join(', ')}, updated_at = NOW() WHERE id = ?`,
-            retailerUpdateValues
-          );
-          const [rows] = await pool.execute('SELECT * FROM retailers WHERE id = ?', [retailer_id]);
-          updatedRetailerRecord = rows[0] || null;
-        }
-      }
-    }
-
-    // 3. Always cascade update customer_name / customer_phone in sales
-    const whereClause = 'customer_name = ? OR customer_phone = ?';
-    salesValues.push(customerId, customerId);
-    const [updateResult] = await pool.execute(
-      `UPDATE sales SET ${salesFields.join(', ')} WHERE ${whereClause}`,
-      salesValues
+    await pool.execute(
+      `UPDATE customer_ledger_entries
+       SET customer_name = ?, customer_phone = ?
+       WHERE customer_id = ? OR (customer_id IS NULL AND customer_phone = ?)`,
+      [newName, newPhone, customerId, oldPhone]
+    );
+    // Also update sales.customer_info JSON name for the affected sales
+    await pool.execute(
+      `UPDATE sales
+       SET customer_info = JSON_SET(customer_info, '$.name', ?)
+       WHERE (customer_id = ? OR (customer_id IS NULL AND customer_phone = ?))
+         AND customer_info IS NOT NULL`,
+      [newName, customerId, oldPhone]
     );
 
     res.json({
       success: true,
       message: 'Customer info updated successfully',
       data: {
-        salesUpdated: updateResult.affectedRows,
-        customerRecord: updatedCustomerRecord,
-        retailerRecord: updatedRetailerRecord
+        salesUpdated: salesResult.affectedRows,
+        customerRecord: recordType === 'customer' ? updated : null,
+        retailerRecord: recordType === 'retailer' ? updated : null
       }
     });
   } catch (error) {

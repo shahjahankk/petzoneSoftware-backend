@@ -2278,12 +2278,44 @@ const updateCustomerLedgerInfo = async (req, res) => {
         recordType = 'retailer';
       }
     }
+    // The UI may pass a phone or name as the identifier; resolve those as a fallback.
+    if (!record) {
+      const [phoneCustRows] = await pool.execute('SELECT * FROM customers WHERE phone = ? LIMIT 1', [customerId]);
+      if (phoneCustRows.length > 0) {
+        record = phoneCustRows[0];
+      } else {
+        const [phoneRetRows] = await pool.execute('SELECT * FROM retailers WHERE phone = ? LIMIT 1', [customerId]);
+        if (phoneRetRows.length > 0) {
+          record = phoneRetRows[0];
+          recordType = 'retailer';
+        }
+      }
+      if (!record) {
+        const [nameCustRows] = await pool.execute(
+          'SELECT * FROM customers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1',
+          [customerId]
+        );
+        if (nameCustRows.length > 0) {
+          record = nameCustRows[0];
+        } else {
+          const [nameRetRows] = await pool.execute(
+            'SELECT * FROM retailers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1',
+            [customerId]
+          );
+          if (nameRetRows.length > 0) {
+            record = nameRetRows[0];
+            recordType = 'retailer';
+          }
+        }
+      }
+    }
     if (!record) {
       return res.status(404).json({
         success: false,
         message: 'Customer not found'
       });
     }
+    const recordId = record.id;
 
     // 2. Capture the old phone (used to find dependent rows that are not id-linked)
     const oldPhone = record.phone || null;
@@ -2294,7 +2326,7 @@ const updateCustomerLedgerInfo = async (req, res) => {
     if (name) { fields.push('name = ?'); values.push(name); }
     if (phone) { fields.push('phone = ?'); values.push(phone); }
     if (fields.length > 0) {
-      values.push(customerId);
+      values.push(recordId);
       await pool.execute(
         `UPDATE ${recordType === 'customer' ? 'customers' : 'retailers'} SET ${fields.join(', ')}, updated_at = NOW() WHERE id = ?`,
         values
@@ -2303,7 +2335,7 @@ const updateCustomerLedgerInfo = async (req, res) => {
 
     // 4. Re-fetch the record to get the new name/phone
     const table = recordType === 'customer' ? 'customers' : 'retailers';
-    const [afterRows] = await pool.execute(`SELECT * FROM ${table} WHERE id = ?`, [customerId]);
+    const [afterRows] = await pool.execute(`SELECT * FROM ${table} WHERE id = ?`, [recordId]);
     const updated = afterRows[0] || record;
     const newName = updated.name || null;
     const newPhone = updated.phone || null;
@@ -2315,13 +2347,13 @@ const updateCustomerLedgerInfo = async (req, res) => {
       `UPDATE sales
        SET customer_name = ?, customer_phone = ?
        WHERE customer_id = ? OR (customer_id IS NULL AND customer_phone = ?)`,
-      [newName, newPhone, customerId, oldPhone]
+      [newName, newPhone, recordId, oldPhone]
     );
     await pool.execute(
       `UPDATE customer_ledger_entries
        SET customer_name = ?, customer_phone = ?
        WHERE customer_id = ? OR (customer_id IS NULL AND customer_phone = ?)`,
-      [newName, newPhone, customerId, oldPhone]
+      [newName, newPhone, recordId, oldPhone]
     );
     // Also update sales.customer_info JSON name for the affected sales
     await pool.execute(
@@ -2329,7 +2361,7 @@ const updateCustomerLedgerInfo = async (req, res) => {
        SET customer_info = JSON_SET(customer_info, '$.name', ?)
        WHERE (customer_id = ? OR (customer_id IS NULL AND customer_phone = ?))
          AND customer_info IS NOT NULL`,
-      [newName, customerId, oldPhone]
+      [newName, recordId, oldPhone]
     );
 
     res.json({

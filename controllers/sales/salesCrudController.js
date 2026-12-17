@@ -655,16 +655,16 @@ const updateSale = async (req, res, next) => {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
           `, [
             id,
-            item.inventoryItemId || item.inventory_item_id,
+            item.inventoryItemId || item.inventory_item_id || null,
             item.clinicServiceId || item.clinic_service_id || null,
-            item.sku,
-            item.name || item.itemName,
+            item.sku ?? null,
+            item.name || item.itemName || null,
             itemQuantity,
             itemUnitPrice,
             itemDiscount,
             item.discountType || 'amount',
             itemTotal,
-            item.originalPrice || itemUnitPrice
+            item.originalPrice ?? itemUnitPrice
           ]);
           const newSaleItemId = insRow.insertId;
 
@@ -816,6 +816,7 @@ const updateSale = async (req, res, next) => {
           payment_method = ?,
           payment_amount = ?,
           credit_amount = ?,
+          sale_date = ?,
           payment_status = ?,
           credit_status = ?,
           notes = ?,
@@ -835,6 +836,7 @@ const updateSale = async (req, res, next) => {
           payment_amount = ?,
           credit_amount = ?,
           running_balance = ?,
+          sale_date = ?,
           payment_status = ?,
           credit_status = ?,
           notes = ?,
@@ -845,6 +847,10 @@ const updateSale = async (req, res, next) => {
         WHERE id = ?
       `;
 
+      const saleDateUpdate = (updateData.saleDate !== undefined && updateData.saleDate !== null)
+        ? updateData.saleDate
+        : sale.sale_date;
+
       const updateParams = ledgerMigrationDone
         ? [
             finalSubtotal,
@@ -854,12 +860,13 @@ const updateSale = async (req, res, next) => {
             finalPaymentMethod,
             finalPaymentAmount,
             finalCreditAmount,
+            saleDateUpdate,
             finalPaymentStatus,
             finalCreditStatus,
-            notes || sale.notes,
-            customerName || sale.customer_name,
-            customerPhone || sale.customer_phone,
-            customerInfo ? JSON.stringify(customerInfo) : sale.customer_info,
+            notes || sale.notes || null,
+            customerName || sale.customer_name || null,
+            customerPhone || sale.customer_phone || null,
+            customerInfo ? JSON.stringify(customerInfo) : (sale.customer_info ?? null),
             id
           ]
         : [
@@ -871,12 +878,13 @@ const updateSale = async (req, res, next) => {
             finalPaymentAmount,
             finalCreditAmount,
             runningBalance,
+            saleDateUpdate,
             finalPaymentStatus,
             finalCreditStatus,
-            notes || sale.notes,
-            customerName || sale.customer_name,
-            customerPhone || sale.customer_phone,
-            customerInfo ? JSON.stringify(customerInfo) : sale.customer_info,
+            notes || sale.notes || null,
+            customerName || sale.customer_name || null,
+            customerPhone || sale.customer_phone || null,
+            customerInfo ? JSON.stringify(customerInfo) : (sale.customer_info ?? null),
             id
           ];
 
